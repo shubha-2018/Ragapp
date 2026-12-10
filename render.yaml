@@ -1,0 +1,32 @@
+services:
+  - type: web
+    name: ragapp-api
+    runtime: node
+    plan: starter
+    branch: master
+    repo: https://github.com/shubha-2018/Ragapp.git
+    buildCommand: npm ci && npm run build --workspace @askdocs/api
+    startCommand: npm run start:api
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: APP_ORIGIN
+        value: https://ragapp-sdmd.vercel.app
+      - key: DATA_DIR
+        value: /var/data/askdocs
+      - key: EMBEDDINGS_PROVIDER
+        value: hash
+      - key: TRUST_PROXY
+        value: "true"
+      - key: LLM_BASE_URL
+        value: https://api.openai.com/v1
+      - key: LLM_MODEL
+        value: gpt-4o-mini
+      - key: LLM_API_KEY
+        sync: false
+    disk:
+      name: askdocs-data
+      mountPath: /var/data
+      sizeGB: 1
