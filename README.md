@@ -64,8 +64,14 @@ PORT=8080 npm run start:full # API on 127.0.0.1:4000, web on $PORT
 `npm run start:full` (`scripts/start-full.mjs`) starts the compiled Express API
 and the Next.js server in one process group, and the Next rewrite proxies
 `/api/*` to the local API. `render.yaml` describes the same setup for Render:
-one web service, persistent disk mounted at `/var/data`, `DATA_DIR=/var/data/askdocs`,
-`EMBEDDINGS_PROVIDER=hash`, health check `/api/health`.
+one web service, persistent disk mounted at `/var/data`,
+`DATA_DIR=/var/data/askdocs`, `EMBEDDINGS_PROVIDER=hash`, health check
+`/api/health`.
+
+`render.free.yaml` is the card-free variant: `plan: free`, no disk, and
+`DATA_DIR=/tmp/askdocs`. Use it when Render cannot attach a paid disk — the app
+serves fine, but accounts and uploads reset whenever the free instance sleeps
+(about 15 minutes idle) or redeploys.
 
 Same-origin state-changing requests are accepted automatically (the origin the
 request arrived on is allow-listed), so `APP_ORIGIN` only needs to be set when

@@ -1,0 +1,33 @@
+services:
+  # Card-free demo deployment: Render's free plan has no persistent disk, so
+  # accounts/uploads live in the container filesystem and reset when the
+  # instance sleeps (after ~15 min idle) or redeploys. Use render.yaml instead
+  # if you want data to survive (starter plan + 1 GB disk).
+  #
+  # Render Dashboard -> New -> Blueprint -> pick this repo, then set
+  # "Blueprint File Path" to `render.free.yaml`.
+  - type: web
+    name: ragapp
+    runtime: node
+    plan: free
+    branch: master
+    repo: https://github.com/shubha-2018/Ragapp.git
+    buildCommand: npm ci && npm run build
+    startCommand: npm run start:full
+    healthCheckPath: /api/health
+    autoDeployTrigger: commit
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATA_DIR
+        value: /tmp/askdocs
+      - key: EMBEDDINGS_PROVIDER
+        value: hash
+      - key: TRUST_PROXY
+        value: "true"
+      - key: LLM_BASE_URL
+        value: https://api.openai.com/v1
+      - key: LLM_MODEL
+        value: gpt-4o-mini
+      - key: LLM_API_KEY
+        sync: false
