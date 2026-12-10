@@ -1,0 +1,74 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --paper: #f6f3ec;
+  --ink: #101817;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  @apply bg-paper text-ink antialiased;
+}
+
+@layer components {
+  .prose-answer > *:first-child {
+    margin-top: 0;
+  }
+  .prose-answer > *:last-child {
+    margin-bottom: 0;
+  }
+  .prose-answer p {
+    margin: 0.6em 0;
+  }
+  .prose-answer ul,
+  .prose-answer ol {
+    margin: 0.5em 0;
+    padding-left: 1.4em;
+  }
+  .prose-answer li {
+    margin: 0.2em 0;
+  }
+  .prose-answer blockquote {
+    margin: 0.5em 0;
+    padding-left: 0.8em;
+    border-left: 3px solid var(--line);
+    color: #4a554f;
+  }
+  .prose-answer code {
+    background: rgba(16, 24, 23, 0.08);
+    border-radius: 4px;
+    padding: 0.1em 0.3em;
+    font-size: 0.9em;
+  }
+  .prose-answer pre {
+    margin: 0.6em 0;
+    padding: 0.8em;
+    background: #101817;
+    color: #f5f5f4;
+    border-radius: 8px;
+    overflow-x: auto;
+  }
+}
+
+/* Thin scrollbars that fit the paper look */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #c9c2b0 transparent;
+}
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-thumb {
+  background: #c9c2b0;
+  border-radius: 8px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}

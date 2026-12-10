@@ -1,0 +1,72 @@
+# AI usage log
+
+This is the required "your AI setup" section of the submission: the AI tools
+used, the main prompts/patterns, and the log of places where the AI was
+wrong and how we caught it.
+
+## AI tools used
+
+- Claude Code (with this `CLAUDE.md` loaded as project context) for
+  scaffolding, design and debugging.
+- A general-purpose chat model (same family) for brainstorming and for
+  explaining library APIs (pdf.js, transformers.js, better-sqlite3).
+
+We did not use any "chat with your documents" product or template; all RAG
+logic was written from scratch in this repo.
+
+## Main prompts/patterns
+
+1. "Set up an npm-workspaces monorepo: apps/api (Express + TypeScript,
+   NodeNext) and apps/web (Next.js 15 App Router + Tailwind), strict TS,
+   `.js` import extensions in the API."
+2. "Write a layout-aware PDF text extractor (pdfjs-dist). Reconstruct
+   lines from item positions; treat wide horizontal gaps as table cell
+   separators; strip running headers/footers."
+3. "Write a chunker where table rows are atomic, sentences are packed
+   with overlap, and every chunk records its page range."
+4. "Version documents: a new upload of the same file becomes the next
+   version; only the current version is retrievable; the version only
+   becomes current in the same transaction that inserts its chunks."
+5. "Implement hybrid retrieval (cosine + BM25) with MMR, and an SSE chat
+   endpoint that validates `[n]` citations against the retrieved
+   excerpts."
+
+## Where the AI was wrong (and how we caught it)
+
+### 1. Chunking by fixed character count cut table rows in half
+
+The AI first proposed a simple "split when the chunk exceeds N characters"
+chunker. Tables and long rows would be cut mid-row, losing cell data and
+breaking the "each row is one retrieval unit" requirement.
+
+**Catch:** added unit tests for table row atomicity (a row must appear
+intact in exactly one chunk) and for header repetition when a table spans
+multiple chunks.
+
+### 2. Middleware trusted a client-supplied user id
+
+An early version suggested attaching the "current user" from the request
+body after signup. That would allow cross-user data leaks.
+
+**Catch:** code review — every database query is scoped by the `user_id`
+from the session (with `requireAuth`), and file paths are created under
+`uploads/<userId>/`.
+
+### 3. New document version marked as current immediately
+
+The AI initially set `is_current = 1` when inserting a new version row.
+While ingest was still running, chat could mix old and new versions (or see
+an empty new version).
+
+**Catch:** the version flip is now part of the same transaction that inserts
+the chunks; until then the previous version keeps serving answers. A restore
+endpoint was added for the other direction.
+
+### 4. Chose `pdf-parse` (no coordinates) as the first extraction library
+
+`pdf-parse` returns plain text without item positions, so table columns
+could not be reconstructed.
+
+**Catch:** we verified with unit tests on synthetic table lines and switched
+to pdf.js text items with `transform` coordinates; gaps wider than a
+character step become ` | ` separators.
