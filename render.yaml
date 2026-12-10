@@ -1,19 +1,19 @@
 services:
+  # One service runs the whole app: Express API on 127.0.0.1:4000 and the
+  # Next.js UI on Render's public $PORT (see scripts/start-full.mjs).
   - type: web
-    name: ragapp-api
+    name: ragapp
     runtime: node
     plan: starter
     branch: master
     repo: https://github.com/shubha-2018/Ragapp.git
-    buildCommand: npm ci && npm run build --workspace @askdocs/api
-    startCommand: npm run start:api
+    buildCommand: npm ci && npm run build
+    startCommand: npm run start:full
     healthCheckPath: /api/health
-    autoDeploy: true
+    autoDeployTrigger: commit
     envVars:
       - key: NODE_ENV
         value: production
-      - key: APP_ORIGIN
-        value: https://ragapp-sdmd.vercel.app
       - key: DATA_DIR
         value: /var/data/askdocs
       - key: EMBEDDINGS_PROVIDER

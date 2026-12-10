@@ -6,25 +6,25 @@ uploaded files and carries citations (document, version, page, excerpt).
 
 ## Requirements → what this build does
 
-| Requirement from the brief | Implementation |
-| --- | --- |
-| TypeScript throughout | API (`apps/api`) and web (`apps/web`) are TypeScript-first (`strict`, `noUncheckedIndexedAccess`). |
-| Next.js + Tailwind CSS frontend | App Router frontend in `apps/web` with Tailwind. |
-| Express backend | `apps/api` (Express 4). |
-| Sign up / log in | Email + password (bcrypt), opaque session tokens in an HttpOnly cookie; per-user data isolation in every query. |
-| Document upload | Drag & drop + file picker; PDF / .txt / .md; magic-byte and MIME validation; 25 MB / 300-page caps. |
-| PDF parsing, tables | `pdfjs-dist` text extraction with layout awareness: line reconstruction, table cell detection (`|`), header/footer removal, row-atomic chunks. |
-| Chunking | Sentence-aware packing, heading tracking, overlap between chunks, row-atomic table chunks with header repetition. |
-| Embeddings | Local `all-MiniLM-L6-v2` via transformers.js (private by default). `EMBEDDINGS_PROVIDER=hash` gives a deterministic fallback for CI/small hosts. |
-| Vector search | Hybrid retrieval: cosine similarity + BM25, MMR selection, min score filter. |
-| RAG chat with citations | SSE streaming chat; model must cite excerpt numbers; citations are validated against the retrieved set; extractive fallback when no LLM is configured. |
-| Per-user isolation | Every DB query is scoped by `user_id`; file paths are per user; sessions are per user. |
-| Versioning | A new upload of the same file becomes the next version; only the current version is retrievable; versions can be restored. |
-| Deletion really gone | Deleting a document removes the file from disk, all chunks, and the DB rows (chunks cascade). Account deletion removes everything. |
-| README with decisions, trade-offs, what is not built, risks | This file plus `docs/ARCHITECTURE.md`. |
-| AI setup (CLAUDE.md / prompts) + "AI was wrong" log | `CLAUDE.md`, `docs/AI-USAGE.md`. |
-| Demo video | `docs/DEMO-SCRIPT.md` (the recording itself still has to be captured). |
-| One command to start everything | `npm install`, then `npm run dev` (API on :4000, web on :3000). |
+| Requirement from the brief                                  | Implementation                                                                                                                                         |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| TypeScript throughout                                       | API (`apps/api`) and web (`apps/web`) are TypeScript-first (`strict`, `noUncheckedIndexedAccess`).                                                     |
+| Next.js + Tailwind CSS frontend                             | App Router frontend in `apps/web` with Tailwind.                                                                                                       |
+| Express backend                                             | `apps/api` (Express 4).                                                                                                                                |
+| Sign up / log in                                            | Email + password (bcrypt), opaque session tokens in an HttpOnly cookie; per-user data isolation in every query.                                        |
+| Document upload                                             | Drag & drop + file picker; PDF / .txt / .md; magic-byte and MIME validation; 25 MB / 300-page caps.                                                    |
+| PDF parsing, tables                                         | `pdfjs-dist` text extraction with layout awareness: line reconstruction, table cell detection (`                                                       | `), header/footer removal, row-atomic chunks. |
+| Chunking                                                    | Sentence-aware packing, heading tracking, overlap between chunks, row-atomic table chunks with header repetition.                                      |
+| Embeddings                                                  | Local `all-MiniLM-L6-v2` via transformers.js (private by default). `EMBEDDINGS_PROVIDER=hash` gives a deterministic fallback for CI/small hosts.       |
+| Vector search                                               | Hybrid retrieval: cosine similarity + BM25, MMR selection, min score filter.                                                                           |
+| RAG chat with citations                                     | SSE streaming chat; model must cite excerpt numbers; citations are validated against the retrieved set; extractive fallback when no LLM is configured. |
+| Per-user isolation                                          | Every DB query is scoped by `user_id`; file paths are per user; sessions are per user.                                                                 |
+| Versioning                                                  | A new upload of the same file becomes the next version; only the current version is retrievable; versions can be restored.                             |
+| Deletion really gone                                        | Deleting a document removes the file from disk, all chunks, and the DB rows (chunks cascade). Account deletion removes everything.                     |
+| README with decisions, trade-offs, what is not built, risks | This file plus `docs/ARCHITECTURE.md`.                                                                                                                 |
+| AI setup (CLAUDE.md / prompts) + "AI was wrong" log         | `CLAUDE.md`, `docs/AI-USAGE.md`.                                                                                                                       |
+| Demo video                                                  | `docs/DEMO-SCRIPT.md` (the recording itself still has to be captured).                                                                                 |
+| One command to start everything                             | `npm install`, then `npm run dev` (API on :4000, web on :3000).                                                                                        |
 
 ## Quick start
 
@@ -46,26 +46,48 @@ The Next.js dev server proxies `/api/*` to the Express API on port 4000
 ### Run in production mode
 
 ```bash
+npm install
 npm run build
-API_URL=http://127.0.0.1:4000 npm run build
-npm start
+npm start # API on :4000 and web on :3000
 ```
 
-Set `APP_ORIGIN` to the public origin (e.g. `https://app.example.com`) when
-deploying behind a reverse proxy.
+### Deploy as one service (Render, Fly, Railway, Docker, VPS)
+
+The app needs a writable, persistent filesystem (SQLite plus uploaded files),
+so it runs as a single long-lived service rather than serverless functions.
+
+```bash
+npm ci && npm run build
+PORT=8080 npm run start:full # API on 127.0.0.1:4000, web on $PORT
+```
+
+`npm run start:full` (`scripts/start-full.mjs`) starts the compiled Express API
+and the Next.js server in one process group, and the Next rewrite proxies
+`/api/*` to the local API. `render.yaml` describes the same setup for Render:
+one web service, persistent disk mounted at `/var/data`, `DATA_DIR=/var/data/askdocs`,
+`EMBEDDINGS_PROVIDER=hash`, health check `/api/health`.
+
+Same-origin state-changing requests are accepted automatically (the origin the
+request arrived on is allow-listed), so `APP_ORIGIN` only needs to be set when
+the UI and API are served from different origins.
+
+Vercel alone cannot run this app: `/tmp` is ephemeral and not shared between
+instances, and nothing outside `/tmp` is writable. Vercel can host the UI only
+if `API_URL` points at a separately hosted API, because the rewrite target is
+compiled into the build; without it `/api/*` returns `503 api_not_configured`.
 
 ## Configuration
 
 See `.env.example`. Summary:
 
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `PORT` | 4000 | API port. |
-| `APP_ORIGIN` | http://localhost:3000 | Allowed origin for same-origin checks. |
-| `DATA_DIR` | ./data | SQLite DB, uploads, model cache. |
-| `EMBEDDINGS_PROVIDER` | local | `local` (MiniLM via transformers.js) or `hash` (deterministic, offline). |
-| `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` | OpenAI defaults | Any OpenAI-compatible endpoint (OpenAI, OpenRouter, Groq, Ollama, LM Studio). Without a key and with a non-OpenAI default, the app answers in extractive mode. |
-| `MAX_FILE_MB` / `MAX_PDF_PAGES` | 25 / 300 | Upload limits. |
+| Variable                                     | Default               | Purpose                                                                                                                                                        |
+| -------------------------------------------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PORT`                                       | 4000                  | API port.                                                                                                                                                      |
+| `APP_ORIGIN`                                 | http://localhost:3000 | Allowed origin for same-origin checks.                                                                                                                         |
+| `DATA_DIR`                                   | ./data                | SQLite DB, uploads, model cache.                                                                                                                               |
+| `EMBEDDINGS_PROVIDER`                        | local                 | `local` (MiniLM via transformers.js) or `hash` (deterministic, offline).                                                                                       |
+| `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` | OpenAI defaults       | Any OpenAI-compatible endpoint (OpenAI, OpenRouter, Groq, Ollama, LM Studio). Without a key and with a non-OpenAI default, the app answers in extractive mode. |
+| `MAX_FILE_MB` / `MAX_PDF_PAGES`              | 25 / 300              | Upload limits.                                                                                                                                                 |
 
 Secrets are only in `.env` (gitignored). Never commit it.
 
@@ -122,7 +144,8 @@ Key modules:
 - Conversation persistence across restarts is supported; but message search
   and citations for deleted documents are not restored.
 - Full-text search UI (only hybrid retrieval).
-- Deployment scripts beyond `npm run build` / `npm start` (no Dockerfile yet).
+- Deployment scripts beyond `npm run build` / `npm run start:full` (no
+  Dockerfile; `render.yaml` covers Render).
 
 ## Risks
 

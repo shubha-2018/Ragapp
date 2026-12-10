@@ -26,7 +26,11 @@ export function getSessionToken(req: Request): string | null {
   return parseCookies(req.headers.cookie)[env.sessionCookieName] ?? null;
 }
 
-export function setSessionCookie(res: Response, token: string, expiresAt: number): void {
+export function setSessionCookie(
+  res: Response,
+  token: string,
+  expiresAt: number,
+): void {
   const maxAge = Math.max(0, Math.floor((expiresAt - Date.now()) / 1000));
   const parts = [
     `${env.sessionCookieName}=${encodeURIComponent(token)}`,
@@ -51,7 +55,11 @@ export function clearSessionCookie(res: Response): void {
   res.append("Set-Cookie", parts.join("; "));
 }
 
-export function createSession(req: Request, res: Response, userId: string): string {
+export function createSession(
+  req: Request,
+  res: Response,
+  userId: string,
+): string {
   const token = newToken();
   const createdAt = now();
   const expiresAt = createdAt + env.sessionTtlMs;
@@ -75,7 +83,9 @@ export function createSession(req: Request, res: Response, userId: string): stri
 export function destroySession(req: Request, res: Response): void {
   const token = getSessionToken(req);
   if (token) {
-    getDb().prepare("DELETE FROM sessions WHERE token_hash = ?").run(sha256(token));
+    getDb()
+      .prepare("DELETE FROM sessions WHERE token_hash = ?")
+      .run(sha256(token));
   }
   clearSessionCookie(res);
 }
@@ -85,7 +95,9 @@ export function deleteUserSessions(userId: string): void {
 }
 
 export function purgeExpiredSessions(): number {
-  const result = getDb().prepare("DELETE FROM sessions WHERE expires_at <= ?").run(now());
+  const result = getDb()
+    .prepare("DELETE FROM sessions WHERE expires_at <= ?")
+    .run(now());
   return result.changes;
 }
 
@@ -104,8 +116,7 @@ export const withSession: RequestHandler = (req, _res, next) => {
        WHERE s.token_hash = ?`,
     )
     .get(sha256(token)) as
-    | (UserRow & { session_id: string; session_expires_at: number })
-    | undefined;
+    (UserRow & { session_id: string; session_expires_at: number }) | undefined;
 
   if (!row) {
     next();
@@ -124,12 +135,40 @@ export const withSession: RequestHandler = (req, _res, next) => {
   next();
 };
 
-export function requireAuth(req: Request, _res: Response, next: NextFunction): void {
+export function requireAuth(
+  req: Request,
+  _res: Response,
+  next: NextFunction,
+): void {
   if (!req.user) {
     next(unauthorized());
     return;
   }
   next();
+}
+
+function firstHeaderValue(value: string | string[] | undefined): string | null {
+  if (!value) return null;
+  const first = Array.isArray(value) ? value[0] : value;
+  return first?.split(",")[0]?.trim() || null;
+}
+
+/**
+ * The origin the browser actually used, honouring reverse proxies (Vercel,
+ * Render, Cloudflare). Lets the app run on any hostname without having to
+ * hand-configure APP_ORIGIN for every deployment.
+ */
+function requestOrigin(req: Request): string | null {
+  const host =
+    firstHeaderValue(req.headers["x-forwarded-host"]) ?? req.headers.host;
+  if (!host) return null;
+  const proto =
+    firstHeaderValue(req.headers["x-forwarded-proto"]) ?? req.protocol;
+  try {
+    return new URL(`${proto}://${host}`).origin;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -157,10 +196,15 @@ export const enforceSameOrigin: RequestHandler = (req, _res, next) => {
     return;
   }
 
-  if (originHost !== new URL(env.APP_ORIGIN).origin) {
-    next(forbidden("Cross-origin requests are not allowed."));
+  // Either the configured app origin or the origin this request actually
+  // arrived on (same-origin browser request) is acceptable.
+  if (
+    originHost === new URL(env.APP_ORIGIN).origin ||
+    originHost === requestOrigin(req)
+  ) {
+    next();
     return;
   }
 
-  next();
+  next(forbidden("Cross-origin requests are not allowed."));
 };
