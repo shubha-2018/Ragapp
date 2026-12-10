@@ -15,7 +15,9 @@ const nextConfig = {
   outputFileTracingRoot: path.resolve(here, "../.."),
 
   // Keep packages with native binaries / large wasm payloads outside the
-  // webpack bundle so they load normally at runtime.
+  // webpack bundle so they load normally at runtime. On Vercel the app runs
+  // with DATABASE_URL + EMBEDDINGS_PROVIDER=hash, so the embedded Postgres
+  // engine and the model runtime are traced but never loaded.
   serverExternalPackages: [
     "pg",
     "express",
