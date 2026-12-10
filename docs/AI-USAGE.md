@@ -9,7 +9,7 @@ wrong and how we caught it.
 - Claude Code (with this `CLAUDE.md` loaded as project context) for
   scaffolding, design and debugging.
 - A general-purpose chat model (same family) for brainstorming and for
-  explaining library APIs (pdf.js, transformers.js, better-sqlite3).
+  explaining library APIs (pdf.js, transformers.js, `pg`/PGlite).
 
 We did not use any "chat with your documents" product or template; all RAG
 logic was written from scratch in this repo.
@@ -49,8 +49,8 @@ An early version suggested attaching the "current user" from the request
 body after signup. That would allow cross-user data leaks.
 
 **Catch:** code review — every database query is scoped by the `user_id`
-from the session (with `requireAuth`), and file paths are created under
-`uploads/<userId>/`.
+from the session (with `requireAuth`), and upload bytes are owned by the
+document row, which is itself scoped by `user_id`.
 
 ### 3. New document version marked as current immediately
 

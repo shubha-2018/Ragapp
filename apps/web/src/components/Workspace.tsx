@@ -67,9 +67,11 @@ export default function Workspace({ auth }: WorkspaceState) {
     };
   }, [activeId]);
 
-  // Poll for processing documents.
+  // Poll only while a document is actually processing. Ingestion runs inside
+  // the upload request, so this normally stops immediately.
+  const hasProcessing = documents.some((document) => document.status === "processing");
   useEffect(() => {
-    if (!user) return;
+    if (!user || !hasProcessing) return;
     const interval = setInterval(async () => {
       try {
         const data = await apiFetch<{ documents: DocumentSummary[] }>("/api/documents");
@@ -79,7 +81,7 @@ export default function Workspace({ auth }: WorkspaceState) {
       }
     }, 2000);
     return () => clearInterval(interval);
-  }, [user]);
+  }, [user, hasProcessing]);
 
   const refreshDocuments = useCallback(async () => {
     try {

@@ -1,3 +1,8 @@
+/**
+ * Vectors are stored as raw little-endian Float32 bytes in a `BYTEA` column.
+ * `pg` hands back a Buffer, PGlite a Uint8Array; both are normalised here so
+ * the same code runs against hosted Postgres and the embedded engine.
+ */
 export function dot(a: Float32Array, b: Float32Array): number {
   const length = Math.min(a.length, b.length);
   let sum = 0;
@@ -23,10 +28,6 @@ export function cosineSimilarity(a: Float32Array, b: Float32Array): number {
   return dotProduct / (Math.sqrt(normA) * Math.sqrt(normB));
 }
 
-/**
- * SQLite stores vectors as Float32 BLOBs. We read them with explicit little
- * endian reads instead of casting the Buffer, which avoids alignment crashes.
- */
 export function serializeVector(vector: Float32Array): Buffer {
   const buffer = Buffer.allocUnsafe(vector.length * 4);
   for (let index = 0; index < vector.length; index += 1) {
@@ -35,8 +36,11 @@ export function serializeVector(vector: Float32Array): Buffer {
   return buffer;
 }
 
-export function deserializeVector(buffer: Buffer): Float32Array {
-  const vector = new Float32Array(buffer.length / 4);
+export function deserializeVector(value: Buffer | Uint8Array): Float32Array {
+  const buffer = Buffer.isBuffer(value)
+    ? value
+    : Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+  const vector = new Float32Array(Math.floor(buffer.length / 4));
   for (let index = 0; index < vector.length; index += 1) {
     vector[index] = buffer.readFloatLE(index * 4);
   }

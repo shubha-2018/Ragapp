@@ -1,4 +1,4 @@
-import { getDb } from "../db/index.js";
+import { all, one } from "../db/index.js";
 import { getEmbedder } from "../embeddings/index.js";
 import { logger } from "../lib/logger.js";
 import { deserializeVector, dot } from "./vector.js";
@@ -27,7 +27,7 @@ interface CandidateRow {
   page_end: number;
   section: string | null;
   content: string;
-  embedding: Buffer;
+  embedding: Buffer | Uint8Array;
   title: string;
   filename: string;
   version: number;
@@ -70,35 +70,32 @@ export async function retrieve(
   query: string,
   options: { limit?: number } = {},
 ): Promise<RetrievalResult> {
-  const db = getDb();
   const embedder = getEmbedder();
   const limit = options.limit ?? MAX_SOURCES;
 
-  const rows = db
-    .prepare(
-      `SELECT c.id, c.document_id, c.chunk_index, c.page_start, c.page_end, c.section,
-              c.content, c.embedding, d.title, d.filename, d.version
-       FROM chunks c
-       JOIN documents d ON d.id = c.document_id
-       WHERE c.user_id = ?
-         AND d.user_id = ?
-         AND d.is_current = 1
-         AND d.status = 'ready'
-         AND c.embedding_model = ?`,
-    )
-    .all(userId, userId, embedder.id) as CandidateRow[];
+  const rows = await all<CandidateRow>(
+    `SELECT c.id, c.document_id, c.chunk_index, c.page_start, c.page_end, c.section,
+            c.content, c.embedding, d.title, d.filename, d.version
+     FROM chunks c
+     JOIN documents d ON d.id = c.document_id
+     WHERE c.user_id = ?
+       AND d.user_id = ?
+       AND d.is_current = 1
+       AND d.status = 'ready'
+       AND c.embedding_model = ?`,
+    [userId, userId, embedder.id],
+  );
 
   if (rows.length === 0) {
-    const anyReady = db
-      .prepare(
-        `SELECT COUNT(*) AS count FROM documents
-         WHERE user_id = ? AND is_current = 1 AND status = 'ready'`,
-      )
-      .get(userId) as { count: number };
+    const anyReady = await one<{ count: number }>(
+      `SELECT COUNT(*)::int AS count FROM documents
+       WHERE user_id = ? AND is_current = 1 AND status = 'ready'`,
+      [userId],
+    );
 
     return {
       sources: [],
-      reason: anyReady.count > 0 ? "embedding_mismatch" : "no_documents",
+      reason: (anyReady?.count ?? 0) > 0 ? "embedding_mismatch" : "no_documents",
     };
   }
 

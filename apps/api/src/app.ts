@@ -3,13 +3,14 @@ import express from "express";
 import { json } from "express";
 import { env } from "./env.js";
 import { getDb } from "./db/index.js";
-import { enforceSameOrigin, withSession } from "./auth/session.js";
+import { enforceSameOrigin, purgeExpiredSessions, withSession } from "./auth/session.js";
 import { errorHandler, notFoundHandler } from "./lib/http.js";
 import { logger } from "./lib/logger.js";
 import { authRouter } from "./auth/routes.js";
 import { documentsRouter } from "./documents/routes.js";
 import { conversationsRouter } from "./conversations/routes.js";
 import { chatRouter } from "./chat/stream.js";
+import { failInterruptedDocuments } from "./documents/ingest.js";
 
 function requestLogger(req: Request, res: Response, next: NextFunction): void {
   const start = performance.now();
@@ -25,7 +26,7 @@ function requestLogger(req: Request, res: Response, next: NextFunction): void {
   next();
 }
 
-function securityHeaders(req: Request, res: Response, next: NextFunction): void {
+function securityHeaders(_req: Request, res: Response, next: NextFunction): void {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "DENY");
   res.setHeader("Referrer-Policy", "no-referrer");
@@ -34,24 +35,59 @@ function securityHeaders(req: Request, res: Response, next: NextFunction): void 
   next();
 }
 
-function healthHandler(req: Request, res: Response): void {
+function healthHandler(_req: Request, res: Response): void {
   res.json({
     ok: true,
     service: "askdocs-api",
     version: "1.0.0",
     llmConfigured: env.llmConfigured,
     embeddingProvider: env.EMBEDDINGS_PROVIDER,
+    database: env.databaseUrl ? "postgres" : "pglite",
   });
+}
+
+/**
+ * One-time boot work: open the database, apply the schema and clear state left
+ * behind by a crashed process. Runs once per process (or per warm serverless
+ * instance) and is safe to await on every request.
+ */
+let readyPromise: Promise<void> | null = null;
+
+export function ensureReady(): Promise<void> {
+  if (!readyPromise) {
+    readyPromise = (async () => {
+      const db = await getDb();
+      logger.info("api ready", {
+        driver: db.driver,
+        embeddings: env.EMBEDDINGS_PROVIDER,
+        llm: env.llmConfigured ? `${env.LLM_MODEL} @ ${env.LLM_BASE_URL}` : "extractive",
+      });
+      await purgeExpiredSessions();
+      await failInterruptedDocuments();
+    })().catch((error: unknown) => {
+      readyPromise = null;
+      throw error;
+    });
+  }
+  return readyPromise;
 }
 
 export function createApp() {
   const app = express();
   app.disable("x-powered-by");
+  // Behind Vercel/Render/Cloudflare the client IP and protocol arrive in
+  // forwarded headers; without this, rate limiting and Secure cookies misfire.
+  if (env.TRUST_PROXY) app.set("trust proxy", true);
+
   app.use(securityHeaders);
   app.use(requestLogger);
   app.use(enforceSameOrigin);
   app.use(withSession);
   app.use(json({ limit: "64kb" }));
+
+  app.use((_req, _res, next) => {
+    ensureReady().then(() => next(), next);
+  });
 
   app.get("/api/health", healthHandler);
 

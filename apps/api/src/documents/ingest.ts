@@ -1,5 +1,4 @@
-import fs from "node:fs";
-import { getDb, now, type DocumentRow } from "../db/index.js";
+import { one, run, tx } from "../db/index.js";
 import { getEmbedder } from "../embeddings/index.js";
 import { env } from "../env.js";
 import { logger } from "../lib/logger.js";
@@ -8,47 +7,27 @@ import { serializeVector } from "../rag/vector.js";
 import { chunkDocument } from "./chunk.js";
 import { extractPdf } from "./extract/pdf.js";
 import { extractPlainText } from "./extract/text.js";
+import { readUpload } from "./storage.js";
+import type { DocumentRow } from "../db/index.js";
 import type { ExtractedDocument } from "./extract/types.js";
 
-const queue: string[] = [];
-let running = 0;
-const CONCURRENCY = 1;
-
-export function enqueueIngest(documentId: string): void {
-  queue.push(documentId);
-  void drain();
-}
-
-async function drain(): Promise<void> {
-  while (running < CONCURRENCY && queue.length > 0) {
-    const documentId = queue.shift()!;
-    running += 1;
-    void processDocument(documentId)
-      .catch((error) => logger.error("ingest crashed", { documentId, error: String(error) }))
-      .finally(() => {
-        running -= 1;
-        void drain();
-      });
-  }
-}
-
+/**
+ * Ingestion runs inline with the upload request. A background queue would be
+ * killed the moment a serverless function returns, so the upload response only
+ * resolves once the chunks and vectors are committed.
+ */
 export async function processDocument(documentId: string): Promise<void> {
-  const db = getDb();
-  const document = db.prepare("SELECT * FROM documents WHERE id = ?").get(documentId) as
-    | DocumentRow
-    | undefined;
+  const document = await one<DocumentRow>("SELECT * FROM documents WHERE id = ?", [documentId]);
   if (!document) return;
 
   const startedAt = performance.now();
   logger.info("ingest started", { documentId, title: document.title });
 
   try {
-    if (!fs.existsSync(document.stored_path)) {
-      throw new Error("Uploaded file is missing from disk.");
-    }
+    const buffer = await readUpload(document.id);
+    if (!buffer) throw new Error("Uploaded file is missing from storage.");
 
-    const buffer = fs.readFileSync(document.stored_path);
-    const extracted =
+    const extracted: ExtractedDocument =
       document.mime === "application/pdf"
         ? await extractPdf(buffer, { maxPages: env.MAX_PDF_PAGES })
         : extractPlainText(buffer);
@@ -64,55 +43,59 @@ export async function processDocument(documentId: string): Promise<void> {
       throw new Error("Embedding failed: vector count did not match chunk count.");
     }
 
-    // The row may have been deleted while embeddings were computing.
-    const stillExists = db.prepare("SELECT 1 FROM documents WHERE id = ?").get(document.id);
-    if (!stillExists) {
-      logger.info("ingest cancelled: document was deleted", { documentId });
-      return;
-    }
+    const createdAt = Date.now();
 
-    const createdAt = now();
-    const insertChunk = db.prepare(
-      `INSERT INTO chunks
-        (id, document_id, user_id, chunk_index, page_start, page_end, section, content,
-         embedding, embedding_dim, embedding_model, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    );
+    await tx(async (client) => {
+      // The row may have been deleted while embeddings were computing.
+      const stillExists = await client.query<{ one: number }>(
+        "SELECT 1 AS one FROM documents WHERE id = ?",
+        [document.id],
+      );
+      if (stillExists.length === 0) {
+        throw new DeletedDuringIngest();
+      }
 
-    const write = db.transaction(() => {
-      db.prepare("DELETE FROM chunks WHERE document_id = ?").run(document.id);
+      await client.query("DELETE FROM chunks WHERE document_id = ?", [document.id]);
 
-      chunks.forEach((chunk, index) => {
-        insertChunk.run(
-          newId(),
-          document.id,
-          document.user_id,
-          index,
-          chunk.pageStart,
-          chunk.pageEnd,
-          chunk.section,
-          chunk.content,
-          serializeVector(vectors[index]!),
-          embedder.dimensions,
-          embedder.id,
-          createdAt,
+      for (let index = 0; index < chunks.length; index += 1) {
+        const chunk = chunks[index]!;
+        await client.query(
+          `INSERT INTO chunks
+            (id, document_id, user_id, chunk_index, page_start, page_end, section, content,
+             embedding, embedding_dim, embedding_model, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            newId(),
+            document.id,
+            document.user_id,
+            index,
+            chunk.pageStart,
+            chunk.pageEnd,
+            chunk.section,
+            chunk.content,
+            serializeVector(vectors[index]!),
+            embedder.dimensions,
+            embedder.id,
+            createdAt,
+          ],
         );
-      });
+      }
 
-      db.prepare(
+      await client.query(
         `UPDATE documents
          SET status = 'ready', page_count = ?, chunk_count = ?, error = NULL, updated_at = ?
          WHERE id = ?`,
-      ).run(extracted.pageCount, chunks.length, createdAt, document.id);
+        [extracted.pageCount, chunks.length, createdAt, document.id],
+      );
 
       // A new version becomes THE version only after ingest succeeds. Until
       // this transaction commits, the previous version keeps serving answers.
-      db.prepare(
+      await client.query(
         "UPDATE documents SET is_current = 0 WHERE group_id = ? AND id != ? AND is_current = 1",
-      ).run(document.group_id, document.id);
-      db.prepare("UPDATE documents SET is_current = 1 WHERE id = ?").run(document.id);
+        [document.group_id, document.id],
+      );
+      await client.query("UPDATE documents SET is_current = 1 WHERE id = ?", [document.id]);
     });
-    write();
 
     logger.info("ingest ready", {
       documentId,
@@ -122,33 +105,40 @@ export async function processDocument(documentId: string): Promise<void> {
       embeddingModel: embedder.id,
     });
   } catch (error) {
+    if (error instanceof DeletedDuringIngest) {
+      logger.info("ingest cancelled: document was deleted", { documentId });
+      return;
+    }
     const message =
       error instanceof Error && error.message
         ? error.message.slice(0, 500)
         : "Processing failed.";
     logger.warn("ingest failed", { documentId, error: message });
-    db.prepare(
+    await run(
       "UPDATE documents SET status = 'failed', error = ?, updated_at = ? WHERE id = ?",
-    ).run(message, now(), document.id);
+      [message, Date.now(), document.id],
+    );
   }
 }
 
-/** Documents left mid-flight by a restart will never finish; surface that. */
-export function failInterruptedDocuments(): number {
-  const result = getDb()
-    .prepare(
-      `UPDATE documents
-       SET status = 'failed',
-           error = 'Processing was interrupted by a server restart. Upload the file again.',
-           updated_at = ?
-       WHERE status = 'processing'`,
-    )
-    .run(now());
-  return result.changes;
-}
+class DeletedDuringIngest extends Error {}
 
-export function queueDepth(): number {
-  return queue.length + running;
+/**
+ * Documents left mid-flight by a restart will never finish; surface that.
+ * Only rows older than the request timeout are touched so a concurrent upload
+ * on another instance is never marked failed.
+ */
+const STALE_AFTER_MS = 10 * 60 * 1000;
+
+export async function failInterruptedDocuments(): Promise<number> {
+  return run(
+    `UPDATE documents
+     SET status = 'failed',
+         error = 'Processing was interrupted by a server restart. Upload the file again.',
+         updated_at = ?
+     WHERE status = 'processing' AND updated_at < ?`,
+    [Date.now(), Date.now() - STALE_AFTER_MS],
+  );
 }
 
 export type { ExtractedDocument };

@@ -1,8 +1,10 @@
 import { Router } from "express";
 import { z } from "zod";
 import {
-  getDb,
+  all,
   now,
+  one,
+  run,
   type ConversationRow,
   type MessageRow,
   type UserRow,
@@ -14,11 +16,7 @@ import { rateLimit } from "../lib/rateLimit.js";
 import { newId } from "../lib/ids.js";
 import { env } from "../env.js";
 import { retrieve } from "../rag/retrieve.js";
-import {
-  extractiveAnswer,
-  noAnswer,
-  streamLlmAnswer,
-} from "../rag/generate.js";
+import { extractiveAnswer, noAnswer, streamLlmAnswer } from "../rag/generate.js";
 import { sanitizeCitations, citedSources } from "../rag/citations.js";
 import type { RetrievedSource } from "../rag/retrieve.js";
 import type { HistoryMessage } from "../rag/prompt.js";
@@ -68,10 +66,10 @@ chatRouter.post(
       const conversationId = conversation.id;
 
       // History before this turn. `streamLlmAnswer` appends the current question.
-      const history = getConversationMessages(conversationId);
+      const history = await getConversationMessages(conversationId);
 
       // Record the user's message.
-      const userMessage = insertMessage(
+      const userMessage = await insertMessage(
         conversation.id,
         req.user!.id,
         "user",
@@ -101,7 +99,7 @@ chatRouter.post(
         });
         const text = noAnswer();
         sendEvent("token", { t: text });
-        finishWithAssistant(res, sendEvent, conversation, {
+        await finishWithAssistant(res, sendEvent, conversation, {
           userId: req.user!.id,
           role: "assistant",
           content: text,
@@ -112,9 +110,7 @@ chatRouter.post(
         return;
       }
 
-      const mode: "llm" | "extractive" = env.llmConfigured
-        ? "llm"
-        : "extractive";
+      const mode: "llm" | "extractive" = env.llmConfigured ? "llm" : "extractive";
       sendEvent("meta", {
         conversationId,
         userMessageId,
@@ -171,7 +167,7 @@ chatRouter.post(
         if (fullText.trim().length > 0) {
           const citationInfo = sanitizeCitations(fullText, sources.length);
           const finalSources = citedSources(sources, citationInfo.cited);
-          insertMessage(
+          await insertMessage(
             conversation.id,
             req.user!.id,
             "assistant",
@@ -194,7 +190,7 @@ chatRouter.post(
       }
 
       const content = citationInfo.text || noAnswer();
-      finishWithAssistant(res, sendEvent, conversation, {
+      await finishWithAssistant(res, sendEvent, conversation, {
         userId: req.user!.id,
         role: "assistant",
         content,
@@ -209,8 +205,7 @@ chatRouter.post(
       }
       try {
         sendEvent("error", {
-          message:
-            error instanceof Error ? error.message : "Something went wrong.",
+          message: error instanceof Error ? error.message : "Something went wrong.",
         });
       } catch {
         // ignore
@@ -220,24 +215,25 @@ chatRouter.post(
   }),
 );
 
-function resolveConversation(
+async function resolveConversation(
   input: { conversationId?: string; message: string },
   user: UserRow,
-): ConversationRow {
-  const db = getDb();
+): Promise<ConversationRow> {
   if (input.conversationId) {
-    const conversation = db
-      .prepare("SELECT * FROM conversations WHERE id = ? AND user_id = ?")
-      .get(input.conversationId, user.id) as ConversationRow | undefined;
+    const conversation = await one<ConversationRow>(
+      "SELECT * FROM conversations WHERE id = ? AND user_id = ?",
+      [input.conversationId, user.id],
+    );
     if (!conversation) throw notFound("Conversation not found.");
     return conversation;
   }
   const id = newId();
   const title = makeTitle(input.message);
   const timestamp = now();
-  db.prepare(
+  await run(
     "INSERT INTO conversations (id, user_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-  ).run(id, user.id, title, timestamp, timestamp);
+    [id, user.id, title, timestamp, timestamp],
+  );
   return {
     id,
     user_id: user.id,
@@ -252,34 +248,29 @@ function makeTitle(message: string): string {
   return clean.length > 60 ? clean.slice(0, 57) + "…" : clean || "New chat";
 }
 
-function insertMessage(
+async function insertMessage(
   conversationId: string,
   userId: string,
   role: "user" | "assistant",
   content: string,
   sourcesJson: string | null,
-): { id: string } {
+): Promise<{ id: string }> {
   const id = newId();
-  getDb()
-    .prepare(
-      "INSERT INTO messages (id, conversation_id, user_id, role, content, sources_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-    )
-    .run(id, conversationId, userId, role, content, sourcesJson, now());
+  await run(
+    "INSERT INTO messages (id, conversation_id, user_id, role, content, sources_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    [id, conversationId, userId, role, content, sourcesJson, now()],
+  );
   return { id };
 }
 
-function getConversationMessages(conversationId: string): MessageRow[] {
-  return getDb()
-    .prepare(
-      "SELECT * FROM messages WHERE conversation_id = ? ORDER BY created_at, rowid",
-    )
-    .all(conversationId) as MessageRow[];
+async function getConversationMessages(conversationId: string): Promise<MessageRow[]> {
+  return all<MessageRow>("SELECT * FROM messages WHERE conversation_id = ? ORDER BY seq", [
+    conversationId,
+  ]);
 }
 
 function buildRetrievalQuery(message: string, history: MessageRow[]): string {
-  const lastUser = [...history]
-    .reverse()
-    .find((message) => message.role === "user");
+  const lastUser = [...history].reverse().find((message) => message.role === "user");
   if (!lastUser) return message;
   const trimmed = message.trim();
   const isFollowUp =
@@ -314,7 +305,7 @@ function publicSource(source: RetrievedSource) {
   };
 }
 
-function finishWithAssistant(
+async function finishWithAssistant(
   res: import("express").Response,
   sendEvent: (event: string, data: unknown) => void,
   conversation: ConversationRow,
@@ -326,8 +317,8 @@ function finishWithAssistant(
     mode: "llm" | "extractive" | "none";
     grounded: boolean;
   },
-): void {
-  const assistantMessage = insertMessage(
+): Promise<void> {
+  const assistantMessage = await insertMessage(
     conversation.id,
     payload.userId,
     "assistant",
@@ -335,9 +326,10 @@ function finishWithAssistant(
     JSON.stringify(payload.sources.map(publicSource)),
   );
 
-  getDb()
-    .prepare("UPDATE conversations SET updated_at = ? WHERE id = ?")
-    .run(now(), conversation.id);
+  await run("UPDATE conversations SET updated_at = ? WHERE id = ?", [
+    now(),
+    conversation.id,
+  ]);
 
   sendEvent("done", {
     messageId: assistantMessage.id,

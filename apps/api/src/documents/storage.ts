@@ -1,6 +1,4 @@
-import fs from "node:fs";
-import path from "node:path";
-import { env } from "../env.js";
+import { one, run } from "../db/index.js";
 import { badRequest } from "../lib/errors.js";
 
 export type SupportedKind = "pdf" | "text";
@@ -22,7 +20,9 @@ export function sanitizeFilename(input: string): string {
       // keep original
     }
   }
-  const base = path.basename(name).replace(/[\u0000-\u001F\u007F]/g, "");
+  const base = name
+    .replace(/^.*[\\/]/, "")
+    .replace(/[\u0000-\u001F\u007F]/g, "");
   const cleaned = base.replace(/[<>:"/\\|?*]/g, "_").trim();
   return (cleaned || "document").slice(0, 180);
 }
@@ -48,19 +48,38 @@ export function detectUploadKind(filename: string, buffer: Buffer): UploadKind {
   throw badRequest("Upload a PDF, .txt or .md file.");
 }
 
-export function saveUpload(userId: string, documentId: string, extension: string, buffer: Buffer): string {
-  const dir = path.join(env.uploadsDir, userId);
-  fs.mkdirSync(dir, { recursive: true });
-  const target = path.join(dir, `${documentId}${extension}`);
-  fs.writeFileSync(target, buffer, { mode: 0o600 });
-  return target;
+/**
+ * Upload bytes are stored in Postgres (not on disk) so the app runs unchanged
+ * on hosts with an ephemeral or read-only filesystem, and so a document's
+ * content is covered by the same transaction and cascade rules as its row.
+ */
+export async function storeUpload(documentId: string, buffer: Buffer): Promise<void> {
+  await run(
+    `INSERT INTO document_files (document_id, bytes) VALUES (?, ?)
+     ON CONFLICT (document_id) DO UPDATE SET bytes = EXCLUDED.bytes`,
+    [documentId, buffer],
+  );
+}
+
+export async function readUpload(documentId: string): Promise<Buffer | null> {
+  const row = await one<{ bytes: Buffer | Uint8Array }>(
+    "SELECT bytes FROM document_files WHERE document_id = ?",
+    [documentId],
+  );
+  if (!row) return null;
+  const value = row.bytes;
+  return Buffer.isBuffer(value)
+    ? value
+    : Buffer.from(value.buffer, value.byteOffset, value.byteLength);
 }
 
 export function titleFromFilename(filename: string): string {
-  return filename
-    .replace(/\.(pdf|txt|md|markdown)$/i, "")
-    .replace(/[_-]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 200) || filename.slice(0, 200);
+  return (
+    filename
+      .replace(/\.(pdf|txt|md|markdown)$/i, "")
+      .replace(/[_-]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 200) || filename.slice(0, 200)
+  );
 }

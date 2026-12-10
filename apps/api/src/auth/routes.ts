@@ -1,17 +1,12 @@
 import { Router } from "express";
 import { z } from "zod";
-import { deleteUserFiles, getDb, now, type UserRow } from "../db/index.js";
+import { now, one, run, tx, type UserRow } from "../db/index.js";
 import { asyncRoute } from "../lib/http.js";
 import { badRequest, conflict, unauthorized } from "../lib/errors.js";
 import { newId } from "../lib/ids.js";
 import { rateLimit } from "../lib/rateLimit.js";
 import { hashPassword, verifyPassword } from "./password.js";
-import {
-  createSession,
-  deleteUserSessions,
-  destroySession,
-  requireAuth,
-} from "./session.js";
+import { createSession, destroySession, requireAuth } from "./session.js";
 
 export const authRouter = Router();
 
@@ -40,14 +35,19 @@ function publicUser(user: UserRow) {
   return { id: user.id, email: user.email, name: user.name, createdAt: user.created_at };
 }
 
+function isUniqueViolation(error: unknown): boolean {
+  return (error as { code?: string } | null)?.code === "23505";
+}
+
 authRouter.post(
   "/signup",
   rateLimit({ name: "signup", limit: 10, windowMs: 60 * 60 * 1000 }),
   asyncRoute(async (req, res) => {
     const input = signupSchema.parse(req.body);
-    const db = getDb();
-
-    const existing = db.prepare("SELECT id FROM users WHERE email = ?").get(input.email);
+    const existing = await one<{ id: string }>(
+      "SELECT id FROM users WHERE email = ?",
+      [input.email],
+    );
     if (existing) {
       throw conflict("An account with that email already exists. Try signing in.");
     }
@@ -57,20 +57,23 @@ authRouter.post(
     const passwordHash = await hashPassword(input.password);
 
     try {
-      db.prepare(
+      await run(
         `INSERT INTO users (id, email, name, password_hash, created_at)
          VALUES (?, ?, ?, ?, ?)`,
-      ).run(id, input.email, input.name ?? null, passwordHash, createdAt);
+        [id, input.email, input.name ?? null, passwordHash, createdAt],
+      );
     } catch (error) {
       // Handle the race between the SELECT above and the INSERT.
-      if (String(error).includes("UNIQUE")) {
+      if (isUniqueViolation(error)) {
         throw conflict("An account with that email already exists. Try signing in.");
       }
       throw error;
     }
 
-    const user = db.prepare("SELECT * FROM users WHERE id = ?").get(id) as UserRow;
-    createSession(req, res, user.id);
+    const user = await one<UserRow>("SELECT * FROM users WHERE id = ?", [id]);
+    if (!user) throw badRequest("The account could not be created. Please try again.");
+
+    await createSession(req, res, user.id);
     res.status(201).json({ user: publicUser(user) });
   }),
 );
@@ -80,9 +83,7 @@ authRouter.post(
   rateLimit({ name: "login", limit: 12, windowMs: 15 * 60 * 1000 }),
   asyncRoute(async (req, res) => {
     const input = loginSchema.parse(req.body);
-    const user = getDb()
-      .prepare("SELECT * FROM users WHERE email = ?")
-      .get(input.email) as UserRow | undefined;
+    const user = await one<UserRow>("SELECT * FROM users WHERE email = ?", [input.email]);
 
     // Always run a hash comparison to avoid leaking which emails exist by timing.
     const fallbackHash = "$2b$12$C6UzMDM.H6dfI/f/IKcEeO3s3l0TQJ4Z6J5oF4p5z3Q1V1w7C6X2e";
@@ -92,7 +93,7 @@ authRouter.post(
       throw unauthorized("That email and password do not match.");
     }
 
-    createSession(req, res, user.id);
+    await createSession(req, res, user.id);
     res.json({ user: publicUser(user) });
   }),
 );
@@ -100,7 +101,7 @@ authRouter.post(
 authRouter.post(
   "/logout",
   asyncRoute(async (req, res) => {
-    destroySession(req, res);
+    await destroySession(req, res);
     res.status(204).end();
   }),
 );
@@ -124,14 +125,11 @@ authRouter.delete(
     const ok = await verifyPassword(input.password, user.password_hash);
     if (!ok) throw badRequest("Password is incorrect.");
 
-    const db = getDb();
-    const wipe = db.transaction(() => {
-      deleteUserSessions(user.id);
-      db.prepare("DELETE FROM users WHERE id = ?").run(user.id);
-    });
-    wipe();
-    deleteUserFiles(user.id);
-    destroySession(req, res);
+    // Every child table cascades from users, so one delete removes the account,
+    // its sessions, documents, stored uploads, chunks and conversations.
+    await tx((t) => t.query("DELETE FROM users WHERE id = ?", [user.id]));
+
+    await destroySession(req, res);
     res.status(204).end();
   }),
 );

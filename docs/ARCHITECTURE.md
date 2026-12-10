@@ -6,12 +6,17 @@ answer "how does it work?" in the submission.
 ## Process model
 
 ```text
-Browser ── HTTPS ──> Next.js (port 3000) ──(rewrite /api/*)──> Express API (port 4000)
+Browser ── HTTPS ──> Next.js (one process) ──> Express app (mounted at /api/[...path])
 ```
 
-The Next.js dev server rewrites `/api/:path*` to the API origin (default
-`http://127.0.0.1:4000`). Cookies flow the same origin, so the session cookie
-is not blocked by CORS. In production set `API_URL` before building.
+The Express API is not a separate server: `apps/web/src/pages/api/[...path].ts`
+passes the raw Node `req`/`res` to `createApp()` from the API package. That
+keeps one origin, one cookie jar and one deployment. Multipart uploads work
+because the route disables Next's body parser (`bodyParser: false`), and SSE
+works because the route marks the response as externally resolved.
+
+`apps/api/src/index.ts` can still start the same app standalone on `$PORT`
+(`npm run start:api`) for debugging.
 
 ## Layers
 
@@ -28,28 +33,38 @@ is not blocked by CORS. In production set `API_URL` before building.
    Errors go through a central JSON error handler that also handles Multer
    and Zod validation errors.
 
-3. **Database (SQLite, better-sqlite3)** — schema in
-   `apps/api/src/db/schema.ts`. Tables: `users`, `sessions`, `documents`,
-   `chunks`, `conversations`, `messages`.
+3. **Database (Postgres, or PGlite in local dev)** — schema in
+   `apps/api/src/db/schema.ts`, driver in `apps/api/src/db/index.ts`. Tables:
+   `users`, `sessions`, `documents`, `document_files`, `chunks`,
+   `conversations`, `messages`.
 
+   - One `Db` interface, two implementations: `pg.Pool` for `DATABASE_URL` and
+     PGlite (Postgres in WASM) when it is empty, so the exact same SQL runs
+     locally and in production. SQL is written with `?` placeholders and
+     translated to `$1…$n` for Postgres.
    - `sessions` stores a SHA-256 hash of the random token; the cookie holds
      the raw token.
    - `documents` has a partial unique index
      `CREATE UNIQUE INDEX ... ON documents(group_id) WHERE is_current = 1`
      so only one live version per logical document.
+   - `document_files` holds the original upload bytes (`BYTEA`), keyed by
+     `document_id` with `ON DELETE CASCADE`.
    - `chunks` references `document_id` (cascade delete) and stores the
-     embedding BLOB plus its model id.
+     embedding bytes plus its model id.
+   - `messages.seq` is a `BIGSERIAL` used for stable insertion order (two
+     messages can share a millisecond timestamp).
 
 4. **Document lifecycle**
 
    `POST /api/documents` (multipart) validates the file, computes a SHA-256,
    decides whether the upload is a new version (same filename, or an explicit
-   `replacesDocumentId`), inserts a `processing` row, stores the file under
-   `data/uploads/<userId>/`, and enqueues an ingest job.
+   `replacesDocumentId`), inserts a `processing` row **and its bytes** in one
+   transaction, then ingests inline before responding.
 
-   The ingest job (serial, one at a time):
+   Ingestion (inside the same request, because serverless freezes background
+   work after the response):
 
-   1. read the stored file;
+   1. read the stored bytes from `document_files`;
    2. extract text (`extractPdf` or `extractPlainText`);
    3. chunk (`chunkDocument`);
    4. embed all chunks in one batch call;
@@ -58,7 +73,8 @@ is not blocked by CORS. In production set `API_URL` before building.
    Because the flip happens with the chunk insert, a failed or interrupted
    version never becomes current. Old versions stay in the DB (with their
    chunks) but are excluded from retrieval because only
-   `is_current = 1` rows are queried.
+   `is_current = 1` rows are queried. Deleting a document cascades the bytes,
+   chunks and rows, so a committed delete is a real delete.
 
 5. **Retrieval** (`retrieve()`)
 

@@ -8,15 +8,15 @@
     "apps/web"
   ],
   "scripts": {
-    "dev": "concurrently -k -n api,web -c cyan,magenta \"npm:dev:api\" \"npm:dev:web\"",
+    "dev": "npm run dev --workspace @askdocs/web",
     "dev:api": "npm run dev --workspace @askdocs/api",
     "dev:web": "npm run dev --workspace @askdocs/web",
     "build": "npm run build --workspace @askdocs/api && npm run build --workspace @askdocs/web",
-    "start": "concurrently -k -n api,web -c cyan,magenta \"npm:start:api\" \"npm:start:web\"",
+    "start": "npm run start --workspace @askdocs/web",
     "start:api": "npm run start --workspace @askdocs/api",
     "start:web": "npm run start --workspace @askdocs/web",
     "start:full": "node scripts/start-full.mjs",
-    "typecheck": "npm run typecheck --workspace @askdocs/api && npm run typecheck --workspace @askdocs/web",
+    "typecheck": "npm run typecheck --workspace @askdocs/web",
     "test": "npm run test --workspace @askdocs/api",
     "sample:pdfs": "tsx scripts/generate-samples.ts",
     "format": "prettier --write ."

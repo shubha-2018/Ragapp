@@ -1,21 +1,20 @@
-import fs from "node:fs";
 import { Router } from "express";
 import multer from "multer";
 import { z } from "zod";
-import {
-  deleteStoredFile,
-  getDb,
-  now,
-  type DocumentRow,
-} from "../db/index.js";
+import { all, now, one, run, tx, type DocumentRow } from "../db/index.js";
 import { env } from "../env.js";
 import { badRequest, conflict, notFound } from "../lib/errors.js";
 import { asyncRoute } from "../lib/http.js";
 import { newId, sha256 } from "../lib/ids.js";
 import { logger } from "../lib/logger.js";
 import { requireAuth } from "../auth/session.js";
-import { enqueueIngest } from "./ingest.js";
-import { detectUploadKind, saveUpload, sanitizeFilename, titleFromFilename } from "./storage.js";
+import { processDocument } from "./ingest.js";
+import {
+  detectUploadKind,
+  readUpload,
+  sanitizeFilename,
+  titleFromFilename,
+} from "./storage.js";
 
 export const documentsRouter = Router();
 documentsRouter.use(requireAuth);
@@ -44,12 +43,26 @@ export function serializeDocument(row: DocumentRow) {
   };
 }
 
+async function getOwnedDocument(
+  userId: string,
+  id: string,
+  options: { allowMissing?: boolean } = {},
+): Promise<DocumentRow | undefined> {
+  const row = await one<DocumentRow>(
+    "SELECT * FROM documents WHERE id = ? AND user_id = ?",
+    [id, userId],
+  );
+  if (!row && !options.allowMissing) throw notFound("Document not found.");
+  return row;
+}
+
 documentsRouter.get(
   "/",
   asyncRoute(async (req, res) => {
-    const rows = getDb()
-      .prepare("SELECT * FROM documents WHERE user_id = ? ORDER BY created_at DESC")
-      .all(req.user!.id) as DocumentRow[];
+    const rows = await all<DocumentRow>(
+      "SELECT * FROM documents WHERE user_id = ? ORDER BY created_at DESC",
+      [req.user!.id],
+    );
     res.json({ documents: rows.map(serializeDocument) });
   }),
 );
@@ -57,7 +70,9 @@ documentsRouter.get(
 documentsRouter.get(
   "/:id",
   asyncRoute(async (req, res) => {
-    const row = getOwnedDocument(req.user!.id, req.params.id!, { allowMissing: true });
+    const row = await getOwnedDocument(req.user!.id, String(req.params.id), {
+      allowMissing: true,
+    });
     if (!row) throw notFound("Document not found.");
     res.json({ document: serializeDocument(row) });
   }),
@@ -82,15 +97,13 @@ documentsRouter.post(
     const kind = detectUploadKind(filename, file.buffer);
     const checksum = sha256(file.buffer);
     const userId = req.user!.id;
-    const db = getDb();
 
-    const duplicate = db
-      .prepare(
-        `SELECT id, title, status FROM documents
-         WHERE user_id = ? AND sha256 = ? AND status != 'failed'
-         LIMIT 1`,
-      )
-      .get(userId, checksum) as { id: string; title: string; status: string } | undefined;
+    const duplicate = await one<{ id: string; title: string }>(
+      `SELECT id, title FROM documents
+       WHERE user_id = ? AND sha256 = ? AND status != 'failed'
+       LIMIT 1`,
+      [userId, checksum],
+    );
 
     if (duplicate) {
       throw conflict("You already uploaded that exact file.", {
@@ -104,45 +117,48 @@ documentsRouter.post(
     let title = fields.title || titleFromFilename(filename);
 
     if (fields.replacesDocumentId) {
-      const target = getOwnedDocument(userId, fields.replacesDocumentId);
+      const target = await getOwnedDocument(userId, fields.replacesDocumentId);
       if (!target) throw notFound("The document you are replacing was not found.");
       groupId = target.group_id;
-      const latest = db
-        .prepare("SELECT MAX(version) AS version FROM documents WHERE group_id = ?")
-        .get(groupId) as { version: number | null };
-      version = (latest.version ?? 0) + 1;
+      const latest = await one<{ version: number | null }>(
+        "SELECT MAX(version) AS version FROM documents WHERE group_id = ?",
+        [groupId],
+      );
+      version = (latest?.version ?? 0) + 1;
       title = target.title;
     } else {
       const autoVersion = fields.autoVersion !== "false";
       const sameName = autoVersion
-        ? (db
-            .prepare(
-              `SELECT * FROM documents
-               WHERE user_id = ? AND is_current = 1 AND lower(filename) = lower(?)
-               ORDER BY created_at DESC LIMIT 1`,
-            )
-            .get(userId, filename) as DocumentRow | undefined)
+        ? await one<DocumentRow>(
+            `SELECT * FROM documents
+             WHERE user_id = ? AND is_current = 1 AND lower(filename) = lower(?)
+             ORDER BY created_at DESC LIMIT 1`,
+            [userId, filename],
+          )
         : undefined;
 
       if (sameName) {
         groupId = sameName.group_id;
-        const latest = db
-          .prepare("SELECT MAX(version) AS version FROM documents WHERE group_id = ?")
-          .get(groupId) as { version: number | null };
-        version = (latest.version ?? 0) + 1;
+        const latest = await one<{ version: number | null }>(
+          "SELECT MAX(version) AS version FROM documents WHERE group_id = ?",
+          [groupId],
+        );
+        version = (latest?.version ?? 0) + 1;
         title = sameName.title;
       } else {
         groupId = newId();
       }
     }
 
-    const groupCount = db
-      .prepare("SELECT COUNT(DISTINCT group_id) AS count FROM documents WHERE user_id = ?")
-      .get(userId) as { count: number };
-    const isNewGroup = !db
-      .prepare("SELECT 1 FROM documents WHERE group_id = ? LIMIT 1")
-      .get(groupId);
-    if (isNewGroup && groupCount.count >= env.MAX_DOCUMENTS_PER_USER) {
+    const groupCount = await one<{ count: number }>(
+      "SELECT COUNT(DISTINCT group_id)::int AS count FROM documents WHERE user_id = ?",
+      [userId],
+    );
+    const isNewGroup = !(await one<{ one: number }>(
+      "SELECT 1 AS one FROM documents WHERE group_id = ? LIMIT 1",
+      [groupId],
+    ));
+    if (isNewGroup && (groupCount?.count ?? 0) >= env.MAX_DOCUMENTS_PER_USER) {
       throw conflict(
         `You have reached the ${env.MAX_DOCUMENTS_PER_USER} document limit. Delete a document to add another.`,
       );
@@ -150,41 +166,43 @@ documentsRouter.post(
 
     const documentId = newId();
     const timestamp = now();
-    let storedPath: string;
-    try {
-      storedPath = saveUpload(userId, documentId, kind.extension, file.buffer);
-    } catch (error) {
-      logger.error("failed to save upload", { error: String(error) });
-      throw badRequest("The file could not be saved. Please try again.");
-    }
 
-    try {
-      db.prepare(
+    await tx(async (client) => {
+      await client.query(
         `INSERT INTO documents
-          (id, user_id, group_id, version, is_current, status, title, filename, stored_path,
+          (id, user_id, group_id, version, is_current, status, title, filename,
            mime, size_bytes, sha256, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 0, 'processing', ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
-        documentId,
-        userId,
-        groupId,
-        version,
-        title,
-        filename,
-        storedPath,
-        kind.mime,
-        file.size,
-        checksum,
-        timestamp,
-        timestamp,
+         VALUES (?, ?, ?, ?, 0, 'processing', ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          documentId,
+          userId,
+          groupId,
+          version,
+          title,
+          filename,
+          kind.mime,
+          file.size,
+          checksum,
+          timestamp,
+          timestamp,
+        ],
       );
-    } catch (error) {
-      deleteStoredFile(storedPath);
-      throw error;
-    }
+      // Same transaction as the row: a document is never visible without its
+      // bytes, which is what makes versioning and deletion atomic.
+      await client.query(
+        "INSERT INTO document_files (document_id, bytes) VALUES (?, ?)",
+        [documentId, file.buffer],
+      );
+    });
 
-    enqueueIngest(documentId);
-    const row = db.prepare("SELECT * FROM documents WHERE id = ?").get(documentId) as DocumentRow;
+    // Inline, not backgrounded: serverless hosts freeze the process as soon as
+    // the response is sent, so ingestion has to finish before we reply.
+    await processDocument(documentId).catch((error: unknown) => {
+      logger.error("ingest threw during upload", { documentId, error: String(error) });
+    });
+
+    const row = await one<DocumentRow>("SELECT * FROM documents WHERE id = ?", [documentId]);
+    if (!row) throw badRequest("The upload could not be saved. Please try again.");
     res.status(202).json({ document: serializeDocument(row) });
   }),
 );
@@ -192,9 +210,11 @@ documentsRouter.post(
 documentsRouter.get(
   "/:id/file",
   asyncRoute(async (req, res) => {
-    const row = getOwnedDocument(req.user!.id, req.params.id!);
+    const row = await getOwnedDocument(req.user!.id, String(req.params.id));
     if (!row) throw notFound("Document not found.");
-    if (!fs.existsSync(row.stored_path)) throw notFound("The stored file is no longer available.");
+
+    const bytes = await readUpload(row.id);
+    if (!bytes) throw notFound("The stored file is no longer available.");
 
     const download = req.query.download === "1";
     const asciiName = row.filename.replace(/[^\x20-\x7E]/g, "_").replace(/["\\]/g, "_");
@@ -205,31 +225,33 @@ documentsRouter.get(
     res.setHeader("Content-Type", row.mime);
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Cache-Control", "private, no-store");
-    res.sendFile(row.stored_path);
+    res.setHeader("Content-Length", String(bytes.byteLength));
+    res.end(bytes);
   }),
 );
 
 documentsRouter.post(
   "/:id/restore",
   asyncRoute(async (req, res) => {
-    const row = getOwnedDocument(req.user!.id, req.params.id!);
+    const row = await getOwnedDocument(req.user!.id, String(req.params.id));
     if (!row) throw notFound("Document not found.");
     if (row.status !== "ready") {
       throw badRequest("Only a successfully processed version can be restored.");
     }
 
-    const db = getDb();
-    db.transaction(() => {
-      db.prepare(
+    await tx(async (client) => {
+      await client.query(
         "UPDATE documents SET is_current = 0 WHERE group_id = ? AND is_current = 1",
-      ).run(row.group_id);
-      db.prepare("UPDATE documents SET is_current = 1, updated_at = ? WHERE id = ?").run(
-        now(),
-        row.id,
+        [row.group_id],
       );
-    })();
+      await client.query(
+        "UPDATE documents SET is_current = 1, updated_at = ? WHERE id = ?",
+        [now(), row.id],
+      );
+    });
 
-    const updated = db.prepare("SELECT * FROM documents WHERE id = ?").get(row.id) as DocumentRow;
+    const updated = await one<DocumentRow>("SELECT * FROM documents WHERE id = ?", [row.id]);
+    if (!updated) throw notFound("Document not found.");
     res.json({ document: serializeDocument(updated) });
   }),
 );
@@ -237,36 +259,21 @@ documentsRouter.post(
 documentsRouter.delete(
   "/:id",
   asyncRoute(async (req, res) => {
-    const row = getOwnedDocument(req.user!.id, req.params.id!);
+    const row = await getOwnedDocument(req.user!.id, String(req.params.id));
     if (!row) throw notFound("Document not found.");
     const scope = req.query.scope === "version" ? "version" : "all";
-    const db = getDb();
 
-    const rows =
-      scope === "all"
-        ? (db.prepare("SELECT * FROM documents WHERE group_id = ?").all(row.group_id) as DocumentRow[])
-        : [row];
+    // Upload bytes and chunks cascade from the document row, so a committed
+    // delete is a complete, unrecoverable delete of both content and vectors.
+    if (scope === "all") {
+      await run("DELETE FROM documents WHERE group_id = ? AND user_id = ?", [
+        row.group_id,
+        req.user!.id,
+      ]);
+    } else {
+      await run("DELETE FROM documents WHERE id = ? AND user_id = ?", [row.id, req.user!.id]);
+    }
 
-    db.transaction(() => {
-      const remove = db.prepare("DELETE FROM documents WHERE id = ?");
-      for (const target of rows) remove.run(target.id);
-    })();
-
-    // Only unlink after the database commit: a failed transaction must not
-    // leave a visible document pointing at a missing file.
-    for (const target of rows) deleteStoredFile(target.stored_path);
     res.status(204).end();
   }),
 );
-
-function getOwnedDocument(
-  userId: string,
-  id: string,
-  options: { allowMissing?: boolean } = {},
-): DocumentRow {
-  const row = getDb()
-    .prepare("SELECT * FROM documents WHERE id = ? AND user_id = ?")
-    .get(id, userId) as DocumentRow | undefined;
-  if (!row && !options.allowMissing) throw notFound("Document not found.");
-  return row as DocumentRow;
-}

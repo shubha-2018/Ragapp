@@ -12,13 +12,13 @@ original assignment email; the repo README summarizes them.
   `noUncheckedIndexedAccess`). Dev runner: `tsx`. Entry: `src/index.ts`.
 - `apps/web` — Next.js 15 (App Router), React 19, Tailwind 3, TypeScript
   (bundler module resolution). Entry: `src/app/layout.tsx`.
-- SQLite via `better-sqlite3`; PDF extraction via `pdfjs-dist`; embeddings via
+- Postgres via `pg` (hosted) or PGlite (embedded, local dev); PDF extraction via `pdfjs-dist`; embeddings via
   `@huggingface/transformers` (local MiniLM) or the deterministic hash
   embedder; chat via any OpenAI-compatible endpoint.
 
 ## Commands
 
-- `npm run dev` — API (port 4000) + web (port 3000) together.
+- `npm run dev` — one Next.js process on port 3000 serving both UI and `/api/*`.
 - `npm run typecheck` — typecheck both workspaces.
 - `npm test` — node:test based tests (vitest is unusable on this machine because
   the rollup native binary is blocked by Windows Application Control).
@@ -43,7 +43,7 @@ original assignment email; the repo README summarizes them.
 ## Where things live
 
 - Auth/session: `apps/api/src/auth/`
-- DB schema: `apps/api/src/db/schema.ts`
+- DB schema + driver: `apps/api/src/db/`
 - Upload/extraction/chunking: `apps/api/src/documents/`
 - Retrieval/prompt/citations/LLM: `apps/api/src/rag/`
 - Chat SSE endpoint: `apps/api/src/chat/stream.ts`
