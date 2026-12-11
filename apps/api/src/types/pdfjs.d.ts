@@ -34,3 +34,6 @@ declare module "pdfjs-dist/legacy/build/pdf.mjs" {
   }): { promise: Promise<PdfDocument> };
   export const VerbosityLevel: { ERRORS: number; WARNINGS: number };
 }
+
+// pdf.js's fake worker is imported dynamically by pdf.mjs at runtime.
+declare module "pdfjs-dist/legacy/build/pdf.worker.mjs";

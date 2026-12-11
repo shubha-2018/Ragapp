@@ -28,6 +28,12 @@ export async function extractPdf(
   installPdfDomPolyfills();
   const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
 
+  // pdf.js's Node "fake worker" imports ./pdf.worker.mjs relative to
+  // pdf.mjs at runtime. Importing it here as well makes the build's file
+  // tracer include the worker file in serverless bundles, where it would
+  // otherwise be missing and PDF extraction would fail.
+  await import("pdfjs-dist/legacy/build/pdf.worker.mjs");
+
   // pdf.js mutates the buffer; hand it a copy so the caller can still hash/store it.
   const data = new Uint8Array(buffer);
   const doc = await pdfjs.getDocument({
