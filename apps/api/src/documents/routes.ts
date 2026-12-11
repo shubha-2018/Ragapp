@@ -218,11 +218,22 @@ documentsRouter.get(
 
     const download = req.query.download === "1";
     const asciiName = row.filename.replace(/[^\x20-\x7E]/g, "_").replace(/["\\]/g, "_");
+    // Browsers download text/markdown instead of rendering it inside an iframe.
+    const contentType =
+      !download && row.mime.startsWith("text/markdown")
+        ? "text/plain; charset=utf-8"
+        : row.mime;
     res.setHeader(
       "Content-Disposition",
       `${download ? "attachment" : "inline"}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(row.filename)}`,
     );
-    res.setHeader("Content-Type", row.mime);
+    res.setHeader("Content-Type", contentType);
+    if (!download) {
+      // Global securityHeaders sets X-Frame-Options: DENY; allow same-origin
+      // framing here so SourceViewer's inline <iframe> can display the file.
+      res.setHeader("X-Frame-Options", "SAMEORIGIN");
+      res.setHeader("Content-Security-Policy", "frame-ancestors 'self'");
+    }
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Cache-Control", "private, no-store");
     res.setHeader("Content-Length", String(bytes.byteLength));
