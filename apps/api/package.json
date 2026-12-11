@@ -20,7 +20,7 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --import tsx --test src/documents/chunk.test.ts src/documents/dom.test.ts src/rag/citations.test.ts src/rag/retrieve.test.ts src/db/db.test.ts"
+    "test": "node --import tsx --test src/documents/chunk.test.ts src/documents/dom.test.ts src/rag/citations.test.ts src/rag/retrieve.test.ts src/rag/retrieve.integration.test.ts src/db/db.test.ts"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.3.7",
