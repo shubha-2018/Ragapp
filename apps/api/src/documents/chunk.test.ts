@@ -33,6 +33,15 @@ describe("splitSentences", () => {
 });
 
 describe("chunkDocument", () => {
+  it("keeps a heading on its own line", () => {
+    const document = documentWithLines([
+      { text: "Acme Service Agreement" },
+      { text: "Agreement between Acme Corp and Beta LLC." },
+    ]);
+    const chunks = chunkDocument(document, { minChars: 10 });
+    assert.match(chunks[0]!.content, /^Acme Service Agreement\n/);
+  });
+
   it("keeps table rows atomic and includes every row", () => {
     const document = documentWithLines([
       { text: "Service Agreement" },

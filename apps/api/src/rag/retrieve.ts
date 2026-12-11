@@ -76,6 +76,27 @@ const SYNONYM_GROUPS: string[][] = [
   ["deadline", "due", "date", "timeline", "schedule"],
   ["submit", "submission", "submissions", "deliver", "deliverable", "deliverables"],
   ["requirement", "requirements", "require", "requires", "required"],
+  [
+    "terminate",
+    "terminated",
+    "terminating",
+    "termination",
+    "terminations",
+    "cancel",
+    "canceled",
+    "cancelation",
+    "cancellation",
+    "end",
+    "ended",
+    "ending",
+    "expire",
+    "expired",
+    "expiration",
+    "expiry",
+    "renew",
+    "renewed",
+    "renewal",
+  ],
 ];
 
 const SYNONYMS = new Map<string, string[]>();

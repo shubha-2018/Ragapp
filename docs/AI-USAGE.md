@@ -97,8 +97,27 @@ the PDF had a Deadline row). Cosine similarity for the hash embedder is
 tiny (0.01-0.1), while the threshold had been tuned against MiniLM.
 
 **Catch:** retrieval now stems terms, expands common synonyms
-(study/education, stack/technology, deadline/due), weights BM25 higher for
-the hash embedder, searches chunks from a previous embedding model
-lexically instead of skipping them, and falls back to the document's
-opening chunk (labelled "closest passages") when nothing clears the floor.
-`apps/api/src/rag/retrieve.test.ts` covers the failing questions.
+(study/education, stack/technology, deadline/due, terminate/termination),
+weights BM25 higher for the hash embedder, searches chunks from a previous
+embedding model lexically instead of skipping them, and falls back to the
+document's opening chunk (labelled "closest passages") when nothing clears the
+floor. A later audit also found that the word "termination" never matched
+"terminate", and that a heading glued to the next sentence could beat the
+answer clause; both are fixed and covered by
+`apps/api/src/rag/retrieve.test.ts`.
+
+### 7. The workspace replaced the user's question with the answer
+
+During the final audit, the chat client appended the user message but no
+assistant placeholder. Token events only update the last message when it is an
+assistant row, so every token was discarded; the `done` handler then overwrote
+the last row — the user's question — with the answer. The transcript looked
+plausible, but the question vanished and nothing streamed. The same audit
+found sidebar colours written as `bg-[#ffffff/10]`, which Tailwind 3 does not
+compile, so the active-conversation highlight and borders were missing.
+
+**Catch:** the assistant bubble is now created before the stream starts, every
+stream update checks the row role, and the sidebar uses `bg-white/10`. Verified
+with typecheck, a production build, and a scan of the compiled CSS for the
+generated classes. (No browser automation was attached during the audit, so
+the visual result was reviewed from code, not recorded.)

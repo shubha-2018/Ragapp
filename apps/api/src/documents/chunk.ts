@@ -286,7 +286,9 @@ function renderUnits(units: Unit[], tableHeaders: Map<number, string>): string {
     }
 
     if (unit.kind === "heading") {
-      output += `${output ? "\n\n" : ""}${unit.text}`;
+      // The trailing newline keeps the heading from being glued to the first
+      // sentence underneath it, so extractive answers can quote the sentence.
+      output += `${output ? "\n\n" : ""}${unit.text}\n`;
       continue;
     }
 

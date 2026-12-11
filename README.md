@@ -229,11 +229,18 @@ Key modules:
 npm test
 ```
 
-Covers chunking (row atomicity, headings, page ranges), citation
+Covers chunking (row atomicity, headings, page ranges), retrieval (stemming,
+synonym expansion, BM25 ranking), extractive line selection, citation
 sanitization, the DOMMatrix polyfill used for pdf.js on Node, and the
 database layer (one current version per group, BYTEA round-trip,
 cascade deletes) against a throwaway PGlite database. Add more with
 `node --import tsx --test <file>`.
+
+The API was also exercised end-to-end (33 checks) against a fresh PGlite
+instance: signup/login/logout, protected routes, CSRF rejection, txt and PDF
+upload/ingest, duplicate and oversized files, corrupt/blank files, versioning
+and restore, SSE chat with citations and refusal, follow-ups, cross-user
+isolation, hard delete, account deletion, rate limiting and cookie flags.
 
 ## AI setup
 

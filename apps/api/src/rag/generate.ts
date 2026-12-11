@@ -154,7 +154,7 @@ export function extractiveAnswer(
     ? `_${options.warning}_\n\n`
     : "";
   const lead = options.weak
-    ? "I couldn't find an exact match, so here are the closest passages in your documents:"
+    ? "The documents don't appear to answer that directly. Here are the closest passages I found:"
     : "Here is the most relevant text from your documents:";
   return `${preface}${lead}\n\n${blocks.join("\n\n")}\n\nCitations: [${citationList}]\n\nOpen a citation to read the source in context.`;
 }
@@ -174,18 +174,33 @@ export function bestLines(content: string, question: string, maxChars = 420): st
 
   if (lines.length === 0) return content.replace(/\s+/g, " ").trim().slice(0, maxChars);
 
+  const tokenized = lines.map((line) => tokenize(line));
+  const documentFrequency = new Map<string, number>();
+  for (const term of terms) {
+    documentFrequency.set(
+      term,
+      tokenized.filter((tokens) => tokens.some((token) => tokenMatches(token, term))).length,
+    );
+  }
+
   const scored = lines.map((line, index) => {
-    const tokens = tokenize(line);
+    const tokens = tokenized[index]!;
     let hits = 0;
+    let score = 0;
     for (const term of terms) {
-      if (tokens.some((token) => tokenMatches(token, term))) hits += 1;
+      if (!tokens.some((token) => tokenMatches(token, term))) continue;
+      hits += 1;
+      // Rare terms carry the question; words that appear on every line (the
+      // document title, for example) should not win a tie.
+      const df = documentFrequency.get(term) ?? 0;
+      score += Math.log(1 + lines.length / (1 + df));
     }
-    return { line, index, hits };
+    return { line, index, hits, score };
   });
 
-  const bestScore = Math.max(...scored.map((entry) => entry.hits));
+  const bestScore = Math.max(...scored.map((entry) => entry.score));
   const picked = scored
-    .filter((entry) => entry.hits === bestScore && entry.hits > 0)
+    .filter((entry) => entry.score === bestScore && entry.hits > 0)
     .slice(0, 2);
 
   let chosen = picked.length > 0 ? picked : scored.slice(0, 2);

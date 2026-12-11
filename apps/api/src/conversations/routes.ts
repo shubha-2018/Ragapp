@@ -72,7 +72,16 @@ conversationsRouter.post(
       "INSERT INTO conversations (id, user_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
       [id, req.user!.id, title, timestamp, timestamp],
     );
-    res.status(201).json({ conversation: { id, title } });
+    res.status(201).json({
+      conversation: {
+        id,
+        title,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        messageCount: 0,
+        lastMessage: null,
+      },
+    });
   }),
 );
 

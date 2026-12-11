@@ -57,6 +57,7 @@ export default function Workspace({ auth }: WorkspaceState) {
   useEffect(() => {
     if (!activeId) return;
     let cancelled = false;
+    setMessages([]);
     apiFetch<{ messages: ChatMessage[] }>(`/api/conversations/${activeId}/messages`)
       .then((data) => {
         if (!cancelled) setMessages(data.messages);
@@ -96,6 +97,40 @@ export default function Workspace({ auth }: WorkspaceState) {
     void refreshDocuments();
   }, [refreshDocuments]);
 
+  const restoreDocument = useCallback(
+    async (document: DocumentSummary) => {
+      try {
+        await apiFetch(`/api/documents/${document.id}/restore`, { method: "POST" });
+      } catch (error) {
+        console.error("failed to restore document", error);
+        window.alert(error instanceof Error ? error.message : "Could not restore that version.");
+      }
+      await refreshDocuments();
+    },
+    [refreshDocuments],
+  );
+
+  const deleteDocument = useCallback(
+    async (document: DocumentSummary) => {
+      if (
+        !window.confirm(
+          `Delete ${document.title} and all its versions? This cannot be undone.`,
+        )
+      ) {
+        return;
+      }
+      try {
+        await apiFetch(`/api/documents/${document.id}?scope=all`, { method: "DELETE" });
+      } catch (error) {
+        console.error("failed to delete document", error);
+        window.alert(error instanceof Error ? error.message : "Could not delete that document.");
+      }
+      // Refresh after the request settles, never in parallel with it.
+      await refreshDocuments();
+    },
+    [refreshDocuments],
+  );
+
   const sendMessage = useCallback(
     async (text: string) => {
       if (!user) return;
@@ -103,9 +138,21 @@ export default function Workspace({ auth }: WorkspaceState) {
       const payload: Record<string, unknown> = { message: text };
       if (conversationId) payload.conversationId = conversationId;
 
+      // The assistant bubble has to exist before the first token arrives: the
+      // stream handlers append to the last message and only update assistant
+      // rows, otherwise tokens are dropped and the answer overwrites the user
+      // question on `done`.
+      const timestamp = Date.now();
       setMessages((previous) => [
         ...previous,
-        { id: `local-${Date.now()}`, role: "user", content: text, sources: null, createdAt: Date.now() },
+        { id: `local-user-${timestamp}`, role: "user", content: text, sources: null, createdAt: timestamp },
+        {
+          id: `local-assistant-${timestamp}`,
+          role: "assistant",
+          content: "",
+          sources: null,
+          createdAt: timestamp + 1,
+        },
       ]);
       setStreaming(true);
       setLiveSources([]);
@@ -117,7 +164,11 @@ export default function Workspace({ auth }: WorkspaceState) {
           body: JSON.stringify(payload),
         });
         if (!response.ok || !response.body) {
-          throw new ApiError("Chat request failed.");
+          const errorBody = await response.json().catch(() => null);
+          throw new ApiError(
+            (errorBody?.error as { message?: string } | undefined)?.message ??
+              "Chat request failed.",
+          );
         }
 
         await consumeSse(response, (event, data) => {
@@ -136,6 +187,8 @@ export default function Workspace({ auth }: WorkspaceState) {
             });
           } else if (event === "done") {
             setMessages((previous) => {
+              const last = previous.at(-1);
+              if (!last || last.role !== "assistant") return previous;
               const content = String(data.content ?? "");
               return previous.map((message, index) =>
                 index === previous.length - 1
@@ -144,16 +197,27 @@ export default function Workspace({ auth }: WorkspaceState) {
               );
             });
             setLiveSources((data.sources as SourceInfo[]) ?? []);
+            // The first message gives the conversation its title server-side.
+            void loadConversations();
+          } else if (event === "error") {
+            const message = String(data.message ?? "The answer could not be completed.");
+            setMessages((previous) => setAssistantError(previous, message));
           }
         });
       } catch (error) {
         console.error("chat failed", error);
+        setMessages((previous) =>
+          setAssistantError(
+            previous,
+            error instanceof Error ? error.message : "The answer could not be generated.",
+          ),
+        );
       } finally {
         setStreaming(false);
         setLiveSources([]);
       }
     },
-    [user],
+    [user, loadConversations],
   );
 
   if (initializing) {
@@ -173,8 +237,8 @@ export default function Workspace({ auth }: WorkspaceState) {
   }
 
   return (
-    <main className="flex h-screen overflow-hidden bg-paper text-ink">
-      <aside className="flex w-64 shrink-0 flex-col border-r border-line bg-[#0f2b24] text-[#e7efe9]">
+    <main className="flex min-h-screen flex-col bg-paper text-ink lg:h-screen lg:flex-row lg:overflow-hidden">
+      <aside className="hidden w-64 shrink-0 flex-col border-r border-line bg-[#0f2b24] text-[#e7efe9] md:flex">
         <div className="px-4 py-4">
           <div className="flex items-center gap-2">
             <span className="font-display text-lg font-semibold">AskDocs</span>
@@ -190,7 +254,7 @@ export default function Workspace({ auth }: WorkspaceState) {
               key={conversation.id}
               onClick={() => setActiveId(conversation.id)}
               className={`block w-full rounded-lg px-3 py-2 text-left text-sm transition ${
-                conversation.id === activeId ? "bg-[#ffffff/10]" : "hover:bg-[#ffffff/5]"
+                conversation.id === activeId ? "bg-white/10" : "hover:bg-white/5"
               }`}
             >
               {conversation.title}
@@ -198,11 +262,11 @@ export default function Workspace({ auth }: WorkspaceState) {
           ))}
           {conversations.length === 0 ? <p className="px-3 text-xs">No conversations yet.</p> : null}
         </nav>
-        <div className="border-t border-[#ffffff/10] p-3">
+        <div className="border-t border-white/10 p-3">
           <div className="text-sm font-medium">{user.email}</div>
           <button
             onClick={() => void logout()}
-            className="mt-2 w-full rounded-lg border border-[#ffffff/20] px-3 py-1.5 text-sm hover:bg-[#ffffff/5]"
+            className="mt-2 w-full rounded-lg border border-white/20 px-3 py-1.5 text-sm hover:bg-white/5"
           >
             Sign out
           </button>
@@ -210,7 +274,7 @@ export default function Workspace({ auth }: WorkspaceState) {
       </aside>
 
       <section className="flex min-w-0 flex-1 flex-col">
-        <header className="flex items-center justify-between border-b border-line bg-card px-4 py-3">
+        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-card px-4 py-3">
           <div className="flex items-center gap-3">
             <h1 className="font-display text-lg">Chat</h1>
             <button
@@ -220,16 +284,38 @@ export default function Workspace({ auth }: WorkspaceState) {
               Upload document
             </button>
           </div>
-          <button
-            onClick={() => void refreshDocuments()}
-            className="rounded-lg border border-line px-3 py-1.5 text-sm hover:bg-sand"
-          >
-            Refresh documents
-          </button>
+          <div className="flex items-center gap-2">
+            {/* Small screens have no sidebar, so keep chat switching and sign
+                out reachable from the header. */}
+            <select
+              aria-label="Conversation"
+              value={activeId ?? ""}
+              onChange={(event) => setActiveId(event.target.value)}
+              className="max-w-[10rem] rounded-lg border border-line bg-card px-2 py-1.5 text-sm md:hidden"
+            >
+              {conversations.map((conversation) => (
+                <option key={conversation.id} value={conversation.id}>
+                  {conversation.title}
+                </option>
+              ))}
+            </select>
+            <button
+              onClick={() => void refreshDocuments()}
+              className="rounded-lg border border-line px-3 py-1.5 text-sm hover:bg-sand"
+            >
+              Refresh documents
+            </button>
+            <button
+              onClick={() => void logout()}
+              className="rounded-lg border border-line px-3 py-1.5 text-sm hover:bg-sand md:hidden"
+            >
+              Sign out
+            </button>
+          </div>
         </header>
 
-        <div className="flex min-h-0 flex-1">
-          <div className="flex w-72 shrink-0 flex-col overflow-y-auto border-r border-line">
+        <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+          <div className="flex max-h-56 w-full shrink-0 flex-col overflow-y-auto border-b border-line lg:max-h-none lg:w-72 lg:border-b-0 lg:border-r">
             <p className="px-4 py-2 text-xs font-semibold uppercase tracking-wide text-[#5d6b63]">
               Documents
             </p>
@@ -237,19 +323,8 @@ export default function Workspace({ auth }: WorkspaceState) {
               <DocumentRow
                 key={document.id}
                 document={document}
-                onRestore={() => {
-                  void apiFetch(`/api/documents/${document.id}/restore`, { method: "POST" }).catch(() =>
-                    undefined,
-                  );
-                }}
-                onDelete={() => {
-                  if (window.confirm(`Delete ${document.title} and all its versions? This cannot be undone.`)) {
-                    void apiFetch(`/api/documents/${document.id}?scope=all`, { method: "DELETE" }).catch(() =>
-                      undefined,
-                    );
-                    void refreshDocuments();
-                  }
-                }}
+                onRestore={() => void restoreDocument(document)}
+                onDelete={() => void deleteDocument(document)}
               />
             ))}
             {documents.length === 0 ? (
@@ -257,7 +332,7 @@ export default function Workspace({ auth }: WorkspaceState) {
             ) : null}
           </div>
 
-          <div className="flex min-w-0 flex-1 flex-col">
+          <div className="flex min-h-[60vh] min-w-0 flex-1 flex-col lg:min-h-0">
             <ChatPanel
               messages={messages}
               streaming={streaming}
@@ -280,6 +355,17 @@ export default function Workspace({ auth }: WorkspaceState) {
       ) : null}
       {activeSource ? <SourceViewer source={activeSource} onClose={() => setActiveSource(null)} /> : null}
     </main>
+  );
+}
+
+function setAssistantError(messages: ChatMessage[], message: string): ChatMessage[] {
+  const last = messages.at(-1);
+  if (!last || last.role !== "assistant") return messages;
+  const content = last.content.trim()
+    ? `${last.content}\n\n_${message}_`
+    : message;
+  return messages.map((entry, index) =>
+    index === messages.length - 1 ? { ...entry, content } : entry,
   );
 }
 

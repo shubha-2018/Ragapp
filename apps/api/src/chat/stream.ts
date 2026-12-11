@@ -39,6 +39,12 @@ chatRouter.post(
       })
       .parse(req.body ?? {});
 
+    // Resolve ownership before opening the stream: an unknown or foreign
+    // conversation must fail as a normal 404 JSON response, not a 200 stream
+    // that only reports the error after the headers are gone.
+    const conversation = await resolveConversation(input, req.user!);
+    const conversationId = conversation.id;
+
     // SSE response headers.
     res.status(200);
     res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
@@ -62,9 +68,6 @@ chatRouter.post(
     };
 
     try {
-      const conversation = await resolveConversation(input, req.user!);
-      const conversationId = conversation.id;
-
       // History before this turn. `streamLlmAnswer` appends the current question.
       const history = await getConversationMessages(conversationId);
 
@@ -77,6 +80,14 @@ chatRouter.post(
         null,
       );
       const userMessageId = userMessage.id;
+
+      // The workspace pre-creates conversations, so the first question is what
+      // should name them; otherwise every entry in the sidebar stays "New chat".
+      if (history.length === 0 && conversation.title === "New chat") {
+        const title = makeTitle(input.message);
+        await run("UPDATE conversations SET title = ? WHERE id = ?", [title, conversation.id]);
+        conversation.title = title;
+      }
 
       // Build the retrieval query: usually the question alone; for short
       // follow-ups the previous user turn is included to disambiguate.

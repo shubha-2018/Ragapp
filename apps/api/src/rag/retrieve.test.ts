@@ -24,6 +24,10 @@ test("expandQuery includes synonym families", () => {
   const skills = expandQuery("what is the tech stack?");
   assert.ok(skills.includes("skill"));
   assert.ok(skills.includes("language"));
+
+  const termination = expandQuery("What is the termination notice period?");
+  assert.ok(termination.includes("termination"));
+  assert.ok(termination.includes("terminate"));
 });
 
 test("bm25 ranks the chunk that actually holds the answer", () => {
@@ -57,6 +61,19 @@ test("bestLines quotes the line that answers the question", () => {
     "Item | Details\nDeadline | 48 hours from receiving this brief\nAI tools | Expected.";
   const answer = bestLines(content, "What is the deadline?");
   assert.match(answer, /48 hours/);
+});
+
+test("bestLines prefers the clause over the document title", () => {
+  const content = [
+    "Acme Service Agreement",
+    "Agreement between Acme Corp and Beta LLC.",
+    "Clause 1: The services are provided by Acme Corp.",
+    "Clause 2: Either party may terminate with 30 days written notice.",
+    "Clause 3: Payment is due within 14 days of invoice.",
+  ].join("\n");
+  const answer = bestLines(content, "What is the termination notice period in the Acme agreement?");
+  assert.match(answer, /30 days written notice/);
+  assert.doesNotMatch(answer, /Agreement between Acme Corp and Beta LLC/);
 });
 
 test("bestLines keeps wrapped table cells readable", () => {

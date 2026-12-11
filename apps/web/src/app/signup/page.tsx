@@ -40,7 +40,7 @@ export default function SignupPage() {
         </div>
         <h1 className="mt-6 font-display text-2xl">Create your account</h1>
         <p className="mt-1 text-sm text-[#5d6b63]">
-          Sign up to upload documents and chat with them. Passwords are hashed locally.
+          Sign up to upload documents and chat with them. Passwords are hashed with bcrypt.
         </p>
 
         <form onSubmit={handleSubmit} className="mt-6 space-y-4">

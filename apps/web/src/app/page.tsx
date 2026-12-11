@@ -5,7 +5,7 @@ const features = [
   {
     icon: FileUp,
     title: "Upload any document",
-    body: "PDFs (tables and multi-page), .txt and .md files. Nothing leaves your machine for ingest: embeddings are computed locally with all-MiniLM-L6-v2.",
+    body: "PDFs (tables and multi-page), .txt and .md files. Nothing is sent to an embedding API: vectors are computed in-process with a bundled MiniLM model, or a deterministic fallback embedder on small hosts.",
   },
   {
     icon: Sparkles,

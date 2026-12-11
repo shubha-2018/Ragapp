@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useState, type DragEvent, type FormEvent } from "react";
 import { apiUpload, ApiError } from "@/lib/api";
 import type { DocumentSummary } from "@/lib/types";
 
@@ -14,6 +14,20 @@ export function UploadDialog({ onClose, onUploaded }: UploadDialogProps) {
   const [title, setTitle] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [dragging, setDragging] = useState(false);
+
+  function handleDrop(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    setDragging(false);
+    const dropped = event.dataTransfer.files?.[0];
+    if (!dropped) return;
+    if (!/\.(pdf|txt|md)$/i.test(dropped.name)) {
+      setError("Use a PDF, .txt or .md file.");
+      return;
+    }
+    setError(null);
+    setFile(dropped);
+  }
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
@@ -40,10 +54,21 @@ export function UploadDialog({ onClose, onUploaded }: UploadDialogProps) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-      <div className="w-full max-w-md rounded-2xl border border-line bg-card p-6 shadow-xl">
+      <div
+        className={`w-full max-w-md rounded-2xl border bg-card p-6 shadow-xl ${
+          dragging ? "border-[#c2410c] ring-2 ring-[#c2410c]/30" : "border-line"
+        }`}
+        onDragOver={(event) => {
+          event.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={handleDrop}
+      >
         <h2 className="font-display text-xl">Upload a document</h2>
         <p className="mt-1 text-sm text-[#5d6b63]">
-          PDFs (tables included), .txt and .md files. Files are stored on your machine only.
+          PDFs (tables included), .txt and .md files. Files stay in your private workspace and can be
+          deleted at any time.
         </p>
         <form onSubmit={handleSubmit} className="mt-4 space-y-4">
           <label className="block">
@@ -55,6 +80,9 @@ export function UploadDialog({ onClose, onUploaded }: UploadDialogProps) {
               onChange={(event) => setFile(event.target.files?.[0] ?? null)}
               className="mt-1 w-full text-sm"
             />
+            <span className="mt-1 block text-xs text-[#5d6b63]">
+              {dragging ? "Drop the file to select it." : "You can also drag and drop a file here."}
+            </span>
           </label>
           <label className="block">
             <span className="text-sm font-medium">Title (optional)</span>
