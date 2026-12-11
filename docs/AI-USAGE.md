@@ -121,3 +121,18 @@ stream update checks the row role, and the sidebar uses `bg-white/10`. Verified
 with typecheck, a production build, and a scan of the compiled CSS for the
 generated classes. (No browser automation was attached during the audit, so
 the visual result was reviewed from code, not recorded.)
+
+### 8. An off-topic follow-up inherited the previous question's evidence
+
+Short questions are retrieved together with the previous turn so follow-ups
+like "and the fee?" still work. That meant an unrelated question asked later in
+the same conversation still retrieved the earlier documents, and the extractive
+answer presented their opening lines as the "most relevant text" — with
+citations. It looked grounded but did not answer what was asked.
+
+**Catch:** the live end-to-end pass asked "Who won the 1998 FIFA World Cup
+final?" as a follow-up and saw the confident quote. `extractiveAnswer` now
+keeps only sources that contain terms from the **current** question and returns
+the no-answer message when none do; citation numbers stay aligned with the
+retrieved set. Covered by two new unit tests in
+`apps/api/src/rag/retrieve.test.ts`.

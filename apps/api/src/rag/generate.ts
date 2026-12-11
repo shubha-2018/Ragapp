@@ -137,7 +137,18 @@ export function extractiveAnswer(
 ): string {
   if (sources.length === 0) return noAnswer();
 
-  const blocks = sources.slice(0, 3).map((source, index) => {
+  // Follow-up questions retrieve with the previous turn folded in, so the
+  // retrieved set can be relevant to the conversation but not to what was just
+  // asked. Cite only sources that actually contain the current question's
+  // terms; if none do, refuse instead of presenting unrelated text.
+  const candidates = sources.map((source, index) => ({ source, number: index + 1 }));
+  const relevant = options.question
+    ? candidates.filter(({ source }) => hasQuestionTerms(source.content, options.question!))
+    : candidates;
+  if (relevant.length === 0) return noAnswer();
+
+  const visible = relevant.slice(0, 3);
+  const blocks = visible.map(({ source, number }) => {
     const pages =
       source.pageStart === source.pageEnd
         ? `page ${source.pageStart}`
@@ -145,11 +156,12 @@ export function extractiveAnswer(
     const body = options.question
       ? bestLines(source.content, options.question)
       : source.excerpt.slice(0, 420);
-    return `**${index + 1}. ${source.title} — ${pages}**\n> ${body}`;
+    return `**${number}. ${source.title} — ${pages}**\n> ${body}`;
   });
 
-  const visible = sources.slice(0, 3);
-  const citationList = visible.map((_, index) => index + 1).join(", ");
+  // Numbers stay tied to the original retrieval order so citedSources() maps
+  // them back to the same source objects the client received in `meta`.
+  const citationList = visible.map(({ number }) => number).join(", ");
   const preface = options.warning
     ? `_${options.warning}_\n\n`
     : "";
@@ -157,6 +169,14 @@ export function extractiveAnswer(
     ? "The documents don't appear to answer that directly. Here are the closest passages I found:"
     : "Here is the most relevant text from your documents:";
   return `${preface}${lead}\n\n${blocks.join("\n\n")}\n\nCitations: [${citationList}]\n\nOpen a citation to read the source in context.`;
+}
+
+/** True when any of the question's terms appear in the passage. */
+export function hasQuestionTerms(content: string, question: string): boolean {
+  const terms = expandQuery(question);
+  if (terms.length === 0) return true;
+  const tokens = tokenize(content);
+  return terms.some((term) => tokens.some((token) => tokenMatches(token, term)));
 }
 
 /**

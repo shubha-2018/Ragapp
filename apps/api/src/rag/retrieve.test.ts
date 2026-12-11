@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { bm25, expandQuery, stem, tokenize } from "./retrieve.js";
-import { bestLines } from "./generate.js";
+import { bestLines, extractiveAnswer } from "./generate.js";
+import type { RetrievedSource } from "./retrieve.js";
 
 test("stem folds plurals and past tense", () => {
   assert.equal(stem("documents"), "document");
@@ -74,6 +75,42 @@ test("bestLines prefers the clause over the document title", () => {
   const answer = bestLines(content, "What is the termination notice period in the Acme agreement?");
   assert.match(answer, /30 days written notice/);
   assert.doesNotMatch(answer, /Agreement between Acme Corp and Beta LLC/);
+});
+
+function source(id: string, content: string): RetrievedSource {
+  return {
+    id,
+    documentId: `doc-${id}`,
+    title: `Doc ${id}`,
+    filename: `${id}.txt`,
+    version: 1,
+    pageStart: 1,
+    pageEnd: 1,
+    section: null,
+    content,
+    excerpt: content,
+    score: 1,
+    vectorScore: 1,
+    lexicalScore: 1,
+  };
+}
+
+test("extractiveAnswer refuses an off-topic follow-up", () => {
+  const answer = extractiveAnswer([source("1", "Termination requires 30 days notice.")], {
+    question: "Who won the 1998 FIFA World Cup final?",
+    weak: true,
+  });
+  assert.match(answer, /couldn't find anything in your documents/);
+});
+
+test("extractiveAnswer keeps citation numbers aligned after filtering", () => {
+  const answer = extractiveAnswer(
+    [source("1", "Payment is due within 14 days of invoice."), source("2", "Termination requires 30 days notice.")],
+    { question: "What is the termination notice?" },
+  );
+  assert.match(answer, /\*\*2\. Doc 2/);
+  assert.match(answer, /Citations: \[2\]/);
+  assert.doesNotMatch(answer, /Payment is due/);
 });
 
 test("bestLines keeps wrapped table cells readable", () => {

@@ -40,7 +40,7 @@ function addTable(
 
 async function buildAgreement(
   filename: string,
-  extraClause: string | null,
+  noticeDays: number,
 ): Promise<void> {
   const doc = await PDFDocument.create();
   const page = newPage(doc);
@@ -54,7 +54,7 @@ async function buildAgreement(
   );
   addLine(
     page,
-    "Clause 2: Either party may terminate with 30 days written notice.",
+    `Clause 2: Either party may terminate with ${noticeDays} days written notice.`,
     PAGE_HEIGHT - 160,
   );
   addLine(
@@ -62,9 +62,6 @@ async function buildAgreement(
     "Clause 3: Payment is due within 14 days of invoice.",
     PAGE_HEIGHT - 190,
   );
-  if (extraClause) {
-    addLine(page, extraClause, PAGE_HEIGHT - 220);
-  }
 
   addTable(page, [["Item", "Description", "Price"]], PAGE_HEIGHT - 260);
   await fs.writeFileSync(filename, await doc.save());
@@ -95,11 +92,8 @@ async function buildHandbook(filename: string): Promise<void> {
 
 async function main(): Promise<void> {
   fs.mkdirSync(SAMPLES_DIR, { recursive: true });
-  await buildAgreement(`${SAMPLES_DIR}acme-service-agreement.pdf`, null);
-  await buildAgreement(
-    `${SAMPLES_DIR}acme-service-agreement v2.pdf`,
-    "Clause 4: The termination notice period is 60 days.",
-  );
+  await buildAgreement(`${SAMPLES_DIR}acme-service-agreement.pdf`, 30);
+  await buildAgreement(`${SAMPLES_DIR}acme-service-agreement v2.pdf`, 60);
   await buildHandbook(`${SAMPLES_DIR}employee-handbook-2026.pdf`);
   console.log("Sample PDFs written to", SAMPLES_DIR);
 }
