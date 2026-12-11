@@ -3,6 +3,7 @@ import type {
   ExtractedLine,
   ExtractedPage,
 } from "./types.js";
+import { installPdfDomPolyfills } from "./dom.js";
 import { badRequest } from "../../lib/errors.js";
 import { logger } from "../../lib/logger.js";
 
@@ -22,6 +23,9 @@ export async function extractPdf(
   buffer: Buffer,
   options: { maxPages: number },
 ): Promise<ExtractedDocument> {
+  // pdf.js touches `new DOMMatrix()` while the module initialises, so the
+  // globals have to exist before the import is evaluated.
+  installPdfDomPolyfills();
   const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
 
   // pdf.js mutates the buffer; hand it a copy so the caller can still hash/store it.
