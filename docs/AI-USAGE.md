@@ -70,3 +70,20 @@ could not be reconstructed.
 **Catch:** we verified with unit tests on synthetic table lines and switched
 to pdf.js text items with `transform` coordinates; gaps wider than a
 character step become ` | ` separators.
+
+### 5. Assumed pdf.js would work in the serverless lambda
+
+Two runtime failures showed that pdf.js cannot run "as is" on a Vercel
+Node function: the module throws `DOMMatrix is not defined` (pdf.js 5
+evaluates `new DOMMatrix()` at import time, and the optional
+`@napi-rs/canvas` package is not installed on serverless Linux), and the
+fake worker file `pdf.worker.mjs` is missing from the lambda
+("Cannot find module .../pdf.worker.mjs"). Both only appeared on the
+live deployment, not in local `next start` runs.
+
+**Catch:** the extractor now installs a minimal `DOMMatrix` polyfill
+before importing pdf.js (`apps/api/src/documents/extract/dom.ts`), and
+imports `pdfjs-dist/legacy/build/pdf.worker.mjs` from the extractor so
+the build tracer ships the worker file (declared loosely in
+`apps/api/src/types/pdfjs.d.ts`). Verified locally by hiding
+`@napi-rs/canvas` and re-running the PDF upload.

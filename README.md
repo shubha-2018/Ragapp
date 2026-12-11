@@ -181,8 +181,13 @@ Key modules:
 6. **Extractive mode when no LLM key is set.** Without a model the app shows
    the best-matching passages with citations instead of inventing answers.
 7. **PDF text extraction with pdfjs + line/column-gap heuristics.** No ready-made
-   PDF table parser; rows stay atomic. Trade-off: exotic multi-column magazines
-   are not re-ordered; single-column reports, invoices and contracts are.
+   PDF table parser; rows stay atomic. On Node (including the Vercel
+   functions) pdf.js needs a `DOMMatrix` global and its fake worker file,
+   neither of which a plain Node runtime provides; the extractor installs a
+   minimal `DOMMatrix` polyfill before importing pdf.js and imports the
+   worker module so the build tracer ships it. Trade-off: exotic
+   multi-column magazines are not re-ordered; single-column reports,
+   invoices and contracts are.
 8. **Versioning flips only after ingest succeeds.** A new version is inserted as
    `processing`, and `is_current` flips in the same transaction as the chunk
    insert. A partial unique index enforces one current version at the DB level.
@@ -218,8 +223,9 @@ Key modules:
 npm test
 ```
 
-Covers chunking (row atomicity, headings, page ranges), citation sanitization,
-and the database layer (one current version per group, BYTEA round-trip,
+Covers chunking (row atomicity, headings, page ranges), citation
+sanitization, the DOMMatrix polyfill used for pdf.js on Node, and the
+database layer (one current version per group, BYTEA round-trip,
 cascade deletes) against a throwaway PGlite database. Add more with
 `node --import tsx --test <file>`.
 

@@ -65,7 +65,10 @@ works because the route marks the response as externally resolved.
    work after the response):
 
    1. read the stored bytes from `document_files`;
-   2. extract text (`extractPdf` or `extractPlainText`);
+   2. extract text (`extractPdf` or `extractPlainText`); `extractPdf`
+      installs a minimal `DOMMatrix` polyfill before importing pdf.js
+      (pdf.js touches `new DOMMatrix()` at module scope) and imports the
+      pdf.js fake worker so the serverless file trace ships it.
    3. chunk (`chunkDocument`);
    4. embed all chunks in one batch call;
    5. insert chunks and flip `is_current` in a single transaction.
