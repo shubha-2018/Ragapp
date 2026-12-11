@@ -20,7 +20,7 @@ Vercel deployment all serve the UI and `/api/*` from the same origin.
 | PDF parsing, tables                                         | `pdfjs-dist` text extraction with layout awareness: line reconstruction, table cell detection (`                                                       | `), header/footer removal, row-atomic chunks. |
 | Chunking                                                    | Sentence-aware packing, heading tracking, overlap between chunks, row-atomic table chunks with header repetition.                                      |
 | Embeddings                                                  | Local `all-MiniLM-L6-v2` via transformers.js (private by default). `EMBEDDINGS_PROVIDER=hash` gives a deterministic fallback for CI/small hosts.       |
-| Vector search                                               | Hybrid retrieval: cosine similarity + BM25, MMR selection, min score filter.                                                                           |
+| Vector search                                               | Hybrid retrieval: cosine similarity + BM25 over stemmed, synonym-expanded terms, MMR selection, min score filter with a closest-passage fallback. |
 | RAG chat with citations                                     | SSE streaming chat; model must cite excerpt numbers; citations are validated against the retrieved set; extractive fallback when no LLM is configured. |
 | Per-user isolation                                          | Every DB query is scoped by `user_id`; uploads are owned by the document row; sessions are per user.                                                   |
 | Versioning                                                  | A new upload of the same file becomes the next version; only the current version is retrievable; versions can be restored.                             |
@@ -177,9 +177,15 @@ Key modules:
    model; use `EMBEDDINGS_PROVIDER=hash` for serverless/CI (weaker semantics).
 5. **Vector search is in-process cosine over the user's current chunks.**
    Fine for tens of thousands of chunks. Trade-off: no index yet; the
-   `retrieve` interface is isolated so pgvector/Qdrant can replace it.
-6. **Extractive mode when no LLM key is set.** Without a model the app shows
-   the best-matching passages with citations instead of inventing answers.
+   `retrieve` interface is isolated so pgvector/Qdrant can replace it. The
+   score is hybrid with BM25, and query terms are stemmed and expanded with
+   a small synonym map so "where did he study?" finds the Education section.
+6. **Extractive mode when no LLM key is set.** Without a model the app quotes
+   the line(s) that best match the question, with citations, instead of
+   inventing answers. Because a hash embedder can score every candidate below
+   the relevance floor, retrieval falls back to the document's opening
+   chunk (labelled "closest passages") rather than returning a dead end for
+   a question the document does cover.
 7. **PDF text extraction with pdfjs + line/column-gap heuristics.** No ready-made
    PDF table parser; rows stay atomic. On Node (including the Vercel
    functions) pdf.js needs a `DOMMatrix` global and its fake worker file,

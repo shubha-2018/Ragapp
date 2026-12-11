@@ -1,0 +1,72 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { bm25, expandQuery, stem, tokenize } from "./retrieve.js";
+import { bestLines } from "./generate.js";
+
+test("stem folds plurals and past tense", () => {
+  assert.equal(stem("documents"), "document");
+  assert.equal(stem("skills"), "skill");
+  assert.equal(stem("studied"), "study");
+  assert.equal(stem("studies"), "study");
+  assert.equal(stem("analysis"), "analysis");
+});
+
+test("tokenize drops stopwords and stems the rest", () => {
+  assert.deepEqual(tokenize("What are the requirements?"), ["requirement"]);
+});
+
+test("expandQuery includes synonym families", () => {
+  const expanded = expandQuery("where did he study?");
+  assert.ok(expanded.includes("study"));
+  assert.ok(expanded.includes("education"));
+  assert.ok(expanded.includes("university"));
+
+  const skills = expandQuery("what is the tech stack?");
+  assert.ok(skills.includes("skill"));
+  assert.ok(skills.includes("language"));
+});
+
+test("bm25 ranks the chunk that actually holds the answer", () => {
+  const documents = [
+    "Employee Handbook 2026. Health insurance is available to full-time employees.",
+    "Education: Bachelor of Engineering in Computer Science, Pune University, 2022.",
+    "Skills: TypeScript, React, Node.js, PostgreSQL.",
+  ];
+
+  const study = bm25("Where did he study?", documents);
+  assert.equal(study.indexOf(Math.max(...study)), 1);
+
+  const skills = bm25("Which programming languages does he know?", documents);
+  assert.equal(skills.indexOf(Math.max(...skills)), 2);
+
+  const irrelevant = bm25("What is the capital of France?", documents);
+  assert.ok(irrelevant.every((score) => score === 0));
+});
+
+test("bm25 matches table rows for deadline questions", () => {
+  const documents = [
+    "ViralLens Take-Home: Chat With Your Documents. Build an app where anyone can upload documents.",
+    "Item | Details\nDeadline | 48 hours from receiving this brief\nAI tools | Expected.",
+  ];
+  const scores = bm25("What is the deadline?", documents);
+  assert.equal(scores.indexOf(Math.max(...scores)), 1);
+});
+
+test("bestLines quotes the line that answers the question", () => {
+  const content =
+    "Item | Details\nDeadline | 48 hours from receiving this brief\nAI tools | Expected.";
+  const answer = bestLines(content, "What is the deadline?");
+  assert.match(answer, /48 hours/);
+});
+
+test("bestLines keeps wrapped table cells readable", () => {
+  const content =
+    "Item | Details\nDeadline | 48 hours from receiving this brief\n" +
+    "TypeScript throughout: a Next.js and Tailwind CSS frontend, an Express\n" +
+    "Stack backend. Everything else is your choice\n" +
+    "AI tools | Expected. Use Claude Code, Cursor or anything else";
+  const answer = bestLines(content, "What is the tech stack?");
+  assert.match(answer, /TypeScript/);
+  assert.match(answer, /Express/);
+  assert.match(answer, /Stack backend/);
+});

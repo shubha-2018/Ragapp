@@ -1,6 +1,7 @@
 import { env } from "../env.js";
 import { logger } from "../lib/logger.js";
 import type { RetrievedSource } from "./retrieve.js";
+import { expandQuery, tokenize, tokenMatches } from "./retrieve.js";
 import { buildUserPrompt, SYSTEM_PROMPT, type HistoryMessage } from "./prompt.js";
 
 export class LlmError extends Error {
@@ -127,12 +128,12 @@ function parseDelta(payload: string): string | null {
 }
 
 /**
- * No-key mode. It is deliberately not a fake answer: it shows the best-matching
- * passages, cited, and says plainly that no model is configured.
+ * No-key mode. It is deliberately not a fake answer: it quotes the lines that
+ * best match the question, cited, and says plainly that no model is configured.
  */
 export function extractiveAnswer(
   sources: RetrievedSource[],
-  options: { warning?: string } = {},
+  options: { warning?: string; weak?: boolean; question?: string } = {},
 ): string {
   if (sources.length === 0) return noAnswer();
 
@@ -141,7 +142,10 @@ export function extractiveAnswer(
       source.pageStart === source.pageEnd
         ? `page ${source.pageStart}`
         : `pages ${source.pageStart}–${source.pageEnd}`;
-    return `**${index + 1}. ${source.title} — ${pages}**\n> ${source.excerpt.slice(0, 420)}`;
+    const body = options.question
+      ? bestLines(source.content, options.question)
+      : source.excerpt.slice(0, 420);
+    return `**${index + 1}. ${source.title} — ${pages}**\n> ${body}`;
   });
 
   const visible = sources.slice(0, 3);
@@ -149,7 +153,72 @@ export function extractiveAnswer(
   const preface = options.warning
     ? `_${options.warning}_\n\n`
     : "";
-  return `${preface}Here are the passages in your documents that best match that question:\n\n${blocks.join("\n\n")}\n\nCitations: [${citationList}]\n\nOpen a citation to read the source in context.`;
+  const lead = options.weak
+    ? "I couldn't find an exact match, so here are the closest passages in your documents:"
+    : "Here is the most relevant text from your documents:";
+  return `${preface}${lead}\n\n${blocks.join("\n\n")}\n\nCitations: [${citationList}]\n\nOpen a citation to read the source in context.`;
+}
+
+/**
+ * Pick the line(s) in a chunk that actually contain the question's terms, plus
+ * the context needed to read them, so the no-key answer is a quote that
+ * answers rather than the whole chunk. PDF tables often split a cell across
+ * two lines, so an unfinished previous line is stitched back on.
+ */
+export function bestLines(content: string, question: string, maxChars = 420): string {
+  const terms = expandQuery(question);
+  const lines = content
+    .split(/\n+|(?<=[.!?])\s+/)
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .filter((line) => line.length >= 3 && line.length <= 400);
+
+  if (lines.length === 0) return content.replace(/\s+/g, " ").trim().slice(0, maxChars);
+
+  const scored = lines.map((line, index) => {
+    const tokens = tokenize(line);
+    let hits = 0;
+    for (const term of terms) {
+      if (tokens.some((token) => tokenMatches(token, term))) hits += 1;
+    }
+    return { line, index, hits };
+  });
+
+  const bestScore = Math.max(...scored.map((entry) => entry.hits));
+  const picked = scored
+    .filter((entry) => entry.hits === bestScore && entry.hits > 0)
+    .slice(0, 2);
+
+  let chosen = picked.length > 0 ? picked : scored.slice(0, 2);
+
+  // Stitch a wrapped line back onto the previous one: the earlier line ends
+  // without punctuation (and on a word that is clearly mid-sentence) and is
+  // not a table row/label of its own.
+  const first = chosen[0]!;
+  const previous = first.index > 0 ? scored[first.index - 1] : undefined;
+  if (
+    previous &&
+    !/[.!?:;]$/.test(previous.line) &&
+    !previous.line.includes(" | ") &&
+    /(?:^|\s)[\p{Lu}][\p{L}\d.-]*$/u.test(previous.line) &&
+    previous.line.length + first.line.length <= maxChars
+  ) {
+    chosen = [previous, ...chosen];
+  }
+
+  // Keep a bulleted list together when the matched line is its first item.
+  const last = chosen[chosen.length - 1]!;
+  let nextIndex = last.index + 1;
+  let answer = chosen.map((entry) => entry.line).join(" ");
+  while (nextIndex < scored.length) {
+    const next = scored[nextIndex]!;
+    if (!next.line.startsWith("●")) break;
+    const candidate = `${answer} ${next.line}`;
+    if (candidate.length > maxChars) break;
+    answer = candidate;
+    nextIndex += 1;
+  }
+
+  return answer.length > maxChars ? `${answer.slice(0, maxChars)}…` : answer;
 }
 
 export function noAnswer(): string {

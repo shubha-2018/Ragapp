@@ -87,3 +87,18 @@ imports `pdfjs-dist/legacy/build/pdf.worker.mjs` from the extractor so
 the build tracer ships the worker file (declared loosely in
 `apps/api/src/types/pdfjs.d.ts`). Verified locally by hiding
 `@napi-rs/canvas` and re-running the PDF upload.
+
+### 6. Shipped a retrieval floor that refused answerable questions
+
+The first serverless build used only hashed bag-of-words embeddings and a
+hard `MIN_SCORE` that every natural question failed (the demo question
+"What is the deadline?" returned "I couldn't find anything..." even though
+the PDF had a Deadline row). Cosine similarity for the hash embedder is
+tiny (0.01-0.1), while the threshold had been tuned against MiniLM.
+
+**Catch:** retrieval now stems terms, expands common synonyms
+(study/education, stack/technology, deadline/due), weights BM25 higher for
+the hash embedder, searches chunks from a previous embedding model
+lexically instead of skipping them, and falls back to the document's
+opening chunk (labelled "closest passages") when nothing clears the floor.
+`apps/api/src/rag/retrieve.test.ts` covers the failing questions.

@@ -126,7 +126,7 @@ chatRouter.post(
       res.on("close", () => signal.abort());
 
       if (mode === "extractive") {
-        const text = extractiveAnswer(sources);
+        const text = extractiveAnswer(sources, { weak: result.weak, question: input.message });
         fullText = text;
         sendEvent("token", { t: text });
       } else {
@@ -149,6 +149,8 @@ chatRouter.post(
                 "The configured language model is unavailable, so this is an extractive answer.",
             });
             const text = extractiveAnswer(sources, {
+              weak: result.weak,
+              question: input.message,
               warning:
                 "The configured language model is unavailable, so this is an extractive answer.",
             });

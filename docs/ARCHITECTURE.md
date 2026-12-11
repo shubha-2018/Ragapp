@@ -82,12 +82,22 @@ works because the route marks the response as externally resolved.
 5. **Retrieval** (`retrieve()`)
 
    - Only chunks belonging to the current version of the user's ready
-     documents are considered, and only chunks whose embedding model matches
-     the configured embedder.
-   - Ranking: `score = 0.72 * vectorScore + 0.28 * lexicalScore`, where the
-     vector score is the cosine similarity between the query embedding and
-     the chunk embedding and the lexical score is normalized BM25 over
-     query terms.
+     documents are considered. Chunks whose embedding model differs from the
+     configured embedder are still searched lexically, so switching the
+     embedding provider does not silently empty the index.
+   - Query terms are stopword-filtered, lightly stemmed (`studied`/`study`)
+     and expanded through a small synonym map (study/education,
+     stack/technology, deadline/due, ...) so plain-language questions meet
+     the document's vocabulary.
+   - Ranking: `score = w_v * vectorScore + w_l * lexicalScore`, where the
+     vector score is cosine similarity and the lexical score is normalized
+     BM25. With a real embedding model the split is 0.72/0.28; with the
+     dependency-free hash embedder it is 0.35/0.65 because its cosines are
+     tiny.
+   - Candidates are capped at 24, then selected with MMR up to 6 sources. If
+     nothing clears the score floor, the opening chunk of each document is
+     returned with a "closest passages" note instead of a dead end, because
+     the no-key mode can only answer by quoting text.
    - Candidates are capped at 24, then selected with MMR (λ=0.72) up to 6
      sources.
 
